@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#104d39">
+    <meta name="description" content="사이:다 팀 프로젝트 협업 플랫폼 로그인">
+    <title>로그인 | 사이:다</title>
+    <link rel="stylesheet" href="/css/auth.css">
+    <script src="/js/auth.js" defer></script>
+  </head>
+  <body class="auth-page">
+    <main class="auth-layout">
+      <aside class="auth-brand-panel">
+        <img class="auth-dark-logo" src="/assets/brand/KakaoTalk_Photo_2026-11-28-16-39-19%20002.png" alt="사이:다 로고">
+        <div class="auth-brand-copy">
+          <p>TEAM PROJECT, IN SYNC</p>
+          <h1>흩어진 대화는 잇고,<br>못다 한 말은 전하다.</h1>
+          <span>팀의 일을 함께 정리하고, 중요한 이야기를 놓치지 않도록.</span>
+        </div>
+        <img class="auth-mascot" src="/assets/mascot/KakaoTalk_Photo_2026-11-28-16-39-10%20002.png" alt="손을 흔들며 환영하는 사이:다 캐릭터">
+        <span class="auth-brand-foot">SAI:DA · YOUR TEAM'S AI COLLABORATOR</span>
+      </aside>
+
+      <section class="auth-content" aria-labelledby="auth-title">
+        <img class="auth-light-logo" src="/assets/brand/KakaoTalk_Photo_2026-11-28-16-39-19%20001.png" alt="사이:다 로고">
+        <div class="auth-form-wrap">
+          <p class="auth-eyebrow">WELCOME TO SAI:DA</p>
+          <h2 id="auth-title">다시 만나 반가워요</h2>
+          <p class="auth-description" id="auth-description">이메일로 로그인하고 팀의 흐름을 이어가세요.</p>
+
+          <div class="auth-tabs" role="tablist" aria-label="계정 화면 선택">
+            <button type="button" class="auth-tab is-active" id="login-tab" role="tab" aria-selected="true" aria-controls="login-form" data-auth-mode="login">로그인</button>
+            <button type="button" class="auth-tab" id="register-tab" role="tab" aria-selected="false" aria-controls="register-form" data-auth-mode="register">회원가입</button>
+          </div>
+
+          <form id="login-form" class="auth-form" autocomplete="on">
+            <label for="login-email">이메일</label>
+            <input id="login-email" name="email" type="email" autocomplete="email" maxlength="254" required placeholder="you@example.com">
+            <label for="login-password">비밀번호</label>
+            <input id="login-password" name="password" type="password" autocomplete="current-password" maxlength="128" required placeholder="비밀번호 입력">
+            <button class="auth-submit" type="submit">로그인</button>
+          </form>
+
+          <form id="register-form" class="auth-form" autocomplete="on" hidden>
+            <label for="register-name">이름</label>
+            <input id="register-name" name="displayName" type="text" autocomplete="name" maxlength="80" required placeholder="이름 입력">
+            <label for="register-email">이메일</label>
+            <input id="register-email" name="email" type="email" autocomplete="email" maxlength="254" required placeholder="you@example.com">
+            <label for="register-password">비밀번호 <span>12자 이상</span></label>
+            <input id="register-password" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required placeholder="12자 이상 입력">
+            <button class="auth-submit" type="submit">계정 만들기</button>
+          </form>
+
+          <p class="auth-status" id="auth-status" role="status" aria-live="polite"></p>
+          <p class="auth-privacy">계정 정보는 사이:다 서버와 PostgreSQL에서 안전하게 관리됩니다.</p>
+        </div>
+        <footer class="auth-footer">사이:다 <span>·</span> 흩어진 대화는 잇고, 못다 한 말은 전하다.</footer>
+      </section>
+    </main>
+  </body>
+</html>
