@@ -19,6 +19,7 @@ export function Mascot({
   className = '',
   motion = false,
   interactive = false,
+  wrapperClassName = '',
 }) {
   const [reaction, setReaction] = useState(0);
   const image = (
@@ -34,7 +35,7 @@ export function Mascot({
   if (!interactive) return image;
   return (
     <button
-      className="mascot-interactive"
+      className={`mascot-interactive ${wrapperClassName}`.trim()}
       type="button"
       aria-label="마스코트에 인사하기"
       onClick={() => setReaction((previous) => previous + 1)}
