@@ -1,6 +1,6 @@
 # 사이:다 (SAI:DA)
 
-React, Vite, Tailwind CSS, React Router 프론트엔드와 기존 Node.js/Express, Neon PostgreSQL 백엔드를 사용하는 팀 프로젝트 협업 앱입니다. 외부 LLM 호출은 비활성화되어 있으며, 개인 도우미는 규칙 기반 답변, 회의 분석과 편지 문장 정리는 Mock으로 동작합니다.
+React, Vite, Tailwind CSS, React Router 프론트엔드와 기존 Node.js/Express, Neon PostgreSQL 백엔드를 사용하는 팀 프로젝트 협업 앱입니다. 프로젝트 도우미는 규칙 기반 답변을 제공하고 기록 분석은 기본 비활성 상태의 OpenAI 분석을 지원합니다. 마음의 편지는 직접 작성과 기본 비활성 상태의 OpenAI 문장 정리를 지원합니다.
 
 ## 로컬 실행
 
@@ -54,10 +54,10 @@ API_PROXY_TARGET=http://localhost:3000 npm run dev:client
 
 - 계정 가입/로그인, 프로젝트 생성, 초대 코드로 팀원 참여
 - 프로젝트별 업무 생성·배정·상태 변경, 제출 링크와 제출 이력
-- TXT/MD 파일을 브라우저에서 읽고 미리보기 후 Mock 분석 실행
+- TXT·MD·CSV 파일을 브라우저에서 읽고 미리보기 후 Mock 분석 실행
 - 분석 항목 검토, 기존 업무 비교, 승인된 변경 반영
 - 프로젝트 업무/제출/결정 조회를 위한 규칙 기반 개인 도우미
-- 도우미에서 전환 가능한 마음의 편지 비공개 모드, Mock 정리, 사용자 승인 후 익명 내부 편지함 전송
+- 도우미에서 전환 가능한 마음의 편지 비공개 모드, 선택적 OpenAI 문장 정리와 직접 작성, 사용자 승인 후 익명 내부 편지함 전송
 - 프로젝트 대시보드, 마감 상태, 내부 알림, 팀별 업무·제출·결정 근거
 
 모든 프로젝트 API는 서버에서 로그인과 프로젝트 멤버십을 확인합니다. 대시보드 업무·제출 상태는 Neon 시각과 저장된 이력으로 계산합니다. 업무 진행 상태는 제출 여부를 자동 변경하지 않습니다.
@@ -66,14 +66,26 @@ API_PROXY_TARGET=http://localhost:3000 npm run dev:client
 
 Supabase Storage 연결은 보류 상태입니다. React 화면에서 업무 결과물은 HTTPS 공유 링크로 제출합니다. 기존 파일 제출 이력과 다운로드 API는 유지됩니다.
 
-협업 기록 분석은 Storage를 사용하지 않습니다. TXT/MD 원문은 브라우저 미리보기 후 분석 요청 중 서버에 전달되며, STEP 4 Mock 분석의 구조화된 결과와 근거가 Neon에 저장됩니다.
+### OpenAI 기록 분석
+
+- `/app/records`에서 UTF-8 TXT, MD, 카카오톡 TXT·CSV를 지원합니다. 원문은 96KiB 이하이며 한 메시지는 직렬화 후 24KiB 미만이어야 합니다. CSV는 `Date, User, Message` 열을 사용합니다.
+- 분석 전 앱 서버에서 예상 API 요청 횟수와 USD 비용을 계산합니다. 이 단계에서 OpenAI 호출은 발생하지 않습니다. OpenAI 전송 및 비용에 동의한 뒤 분석을 실행합니다. 긴 기록은 최대 10개 구간을 분석하고 전체 원문으로 최종 통합합니다.
+- Responses API의 엄격한 JSON 스키마로 요약, 결정, 업무, 일정, 미해결 논의 및 확인 항목을 받습니다. 서버에서 원문 줄과 정확히 일치하는 인용을 검증합니다. 담당 후보는 구성원 이름과 대조하며, 실제 담당자는 승인 화면에서 선택합니다.
+- 원문 파일을 Storage나 서버 로그에 보관하지 않습니다. DB에는 검토 초안, 원문 인용 및 중복 확인용 해시가 남습니다. OpenAI에는 `store: false`를 사용합니다. [OpenAI 데이터 처리 정책](https://developers.openai.com/api/docs/guides/your-data)
+- 기존 분석과 검토 이력은 계속 열 수 있습니다. 관리자 승인 후 신규 업무 생성 또는 기존 업무 수정이 가능하며, 반영된 업무는 로드맵의 마일스톤에 연결할 수 있습니다.
+- 실제 사용 전 마이그레이션 015를 적용합니다. 모델 요금과 프로젝트 사용 한도를 확인하고 별도 사용 승인을 받은 뒤 서버에 `OPENAI_API_KEY`를 설정하고 `OPENAI_ENABLED`, `OPENAI_COST_CONFIRMED`, `OPENAI_RECORD_ANALYSIS_ENABLED`를 모두 `true`로 설정합니다. 기본값은 모두 비활성입니다. [모델과 표준 요금](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+
 
 ## 비용·AI 설정
 
-- 실제 OpenAI API 호출은 구현 단계에서 비활성화되어 있습니다. 환경에 API 키가 있어도 사용하지 않습니다.
+- 마음의 편지 OpenAI 문장 정리는 기본적으로 꺼져 있습니다. 비활성 상태에서도 직접 작성·수정·승인해서 전달할 수 있습니다.
+- 운영자가 API 크레딧의 적용 모델·만료·잔액, 유료 잔액·결제 설정·자동 충전 상태와 추가 과금 가능성을 확인하고 실제 호출을 명시적으로 승인한 경우에만 서버에서 `OPENAI_ENABLED=true`, `OPENAI_COST_CONFIRMED=true`, `OPENAI_API_KEY`를 설정합니다. 비용 0원을 확신할 수 없으면 계속 비활성화합니다. API 키는 브라우저용 변수에 넣지 않습니다.
+- 문장 정리에는 `gpt-5.4-mini-2026-03-17`만 사용합니다. 사용자의 외부 전송 동의 후 원문(최대 2,000자), 말투, 수신 대상 유형만 Responses API로 보냅니다. 출력은 최대 400토큰, 타임아웃은 15초이고 자동 재시도는 0회입니다.
+- 요청 한도는 UTC 일자·서버 프로세스 기준으로 계정당 5회, 전체 20회입니다. 여러 인스턴스에 합산되는 한도나 결제 차단 장치가 아닙니다. 잔액은 앱에서 자동 확인하지 않습니다.
+- 상담 원문과 모델 응답은 앱의 DB나 서버 로그에 기록하지 않습니다. `store: false`를 사용하며 OpenAI의 기본 오남용 모니터링 보관 정책은 별도로 적용됩니다. [OpenAI 데이터 처리 정책](https://developers.openai.com/api/docs/guides/your-data)
 - Supabase Storage 및 외부 메시지 서비스는 연결하지 않습니다.
 - 실제 유료 API, 예약 작업 서비스, 푸시 알림 서비스는 사용하지 않습니다.
-- 대시보드 조회 시 마감 알림을 생성하고, 트리거로 업무/제출/편지 사건 알림을 기록합니다. 알림은 실시간 푸시가 아닙니다.
+- 공통 리마인드 스윕이 기존 `project_notifications`에 마감 알림을 기록합니다. 점검은 대시보드·알림함·로드맵 조회 시에도 실행되며, 예약 Cron은 별도 승인 전까지 비활성 상태입니다. 알림은 실시간 푸시가 아닙니다.
 
 ## 테스트
 
@@ -81,9 +93,22 @@ Supabase Storage 연결은 보류 상태입니다. React 화면에서 업무 결
 npm test
 ```
 
-빌드 진입점과 Neon 통합 검증을 함께 실행하려면 `npm run build` 후 `npm test`를 실행하세요. Neon 통합 테스트에는 DB 연결과 마이그레이션 적용이 필요합니다. 테스트는 임의의 계정과 프로젝트를 만들고 테스트 종료 시 해당 테스트 데이터만 정리합니다.
+운영 DB에 접속하지 않는 로컬 테스트는 DB 변수를 비우고 외부 기능도 끈 상태에서 실행하세요.
 
-Supabase Storage 연결 없이 실제 PDF/PPTX/DOCX 파일 저장과 다운로드는 시연할 수 없습니다. TXT/MD 브라우저 분석과 외부 HTTPS 링크 제출은 Storage 없이 가능합니다.
+```sh
+DATABASE_URL= SESSION_SECRET= KAKAO_MESSAGE_ENABLED=false OPENAI_ENABLED=false OPENAI_COST_CONFIRMED=false OPENAI_RECORD_ANALYSIS_ENABLED=false npm test
+```
+
+Neon 통합 테스트는 전용 테스트 브랜치에서만 실행하세요. 루트의 `.env.reminder-test`에 테스트 DB 연결과 테스트용 세션 비밀값을 설정한 뒤, 그 DB에만 마이그레이션을 적용합니다. 테스트가 임의의 계정·프로젝트·업무를 만들고 정리합니다.
+
+```sh
+DOTENV_CONFIG_PATH=.env.reminder-test npm run db:migrate
+DOTENV_CONFIG_PATH=.env.reminder-test SAIDA_RUN_DB_TESTS=true npm test
+```
+
+`.env.reminder-test`는 `.gitignore` 대상입니다. 운영 Neon 연결 문자열을 이 파일이나 일반 테스트 환경에 넣지 마세요.
+
+Supabase Storage 연결 없이 실제 PDF/PPTX/DOCX 파일 저장과 다운로드는 시연할 수 없습니다. TXT·MD·CSV 브라우저 분석과 외부 HTTPS 링크 제출은 Storage 없이 가능합니다.
 
 ## 비밀번호 재설정
 
@@ -96,3 +121,96 @@ Supabase Storage 연결 없이 실제 PDF/PPTX/DOCX 파일 저장과 다운로�
 - Express와 발송 작업자에 `PASSWORD_RESET_DELIVERY=smtp`, 서비스의 HTTPS 주소인 `PASSWORD_RESET_APP_URL`, `RESET_SMTP_HOST`, `RESET_SMTP_PORT`(465 또는 587), `RESET_SMTP_USER`, `RESET_SMTP_PASSWORD`, `RESET_SMTP_FROM`을 설정합니다.
 - 상시 실행 가능한 Node 환경에서 `npm run password-reset:worker`를 실행합니다. Express가 요청을 DB에 등록하고 작업자가 SMTP로 보냅니다. Vercel에 Express를 배포한다면 작업자는 별도 상시 실행이 필요합니다.
 - 로컬 테스트는 Express와 작업자에 `NODE_ENV=development`, `PASSWORD_RESET_DELIVERY=console`, `PASSWORD_RESET_APP_URL=http://localhost:3000`을 설정합니다. Vite로 확인한다면 마지막 값을 브라우저에서 연 Vite 주소로 지정합니다. 가입한 `.test` 이메일 계정의 링크만 작업자 터미널에 표시합니다. SMTP 연결은 필요 없습니다.
+
+## 프로젝트 로드맵
+
+내 홈의 **전체 로드맵 보기** 또는 사이드바에서 프로젝트 타임라인을 엽니다. 운영 적용에는 추가 마이그레이션 `014_project_roadmap.sql`이 필요합니다. 배포할 환경에서 `npm run db:migrate`를 실행하면 마일스톤·업무 연결·이력 테이블과 알림 유형이 추가됩니다.
+
+- 팀원은 조회할 수 있고, 프로젝트 소유자와 관리자는 추가·편집·완료 확인·삭제할 수 있습니다. 순서를 숫자로 지정하며 같은 순서인 마일스톤은 목표 마감순으로 표시합니다. 시작과 목표 마감은 한국 시간으로 입력하고 UTC 시각으로 저장합니다.
+- 기존 업무는 한 마일스톤에 연결할 수 있습니다. 필수 업무의 상태가 완료이고, 제출이 필요한 업무에는 파일 또는 HTTPS 링크 제출 이력이 있어야 완료할 수 있습니다. 지각 제출은 별도로 표시하고 제출 조건에는 포함합니다. 연결 업무가 없는 발표·회의는 관리자 확인으로 완료할 수 있습니다.
+- 진행률은 완료된 마일스톤 수를 전체 수로 나눕니다. 필수 조건을 충족해도 기본 완료 방식에서는 관리자가 승인해야 합니다. 자동 완료는 해당 마일스톤에서 직접 선택한 경우 조회 시 처리하며 필수 업무가 하나 이상 있어야 합니다.
+- 마감 리마인드는 공통 스윕에서 생성됩니다. 완료·일정 변경 알림은 저장 시 기존 알림함에 기록됩니다. 마일스톤 삭제는 기존 업무와 제출을 보존하며 삭제 이력은 DB에 남습니다.
+- API 기준 경로는 `/api/projects/:projectId/roadmap`입니다. 목록·요약은 `GET`과 `GET ?summary=1`, 생성은 `POST`, 편집·완료·삭제는 `PATCH /:milestoneId`와 `DELETE /:milestoneId`, 이력은 `GET /:milestoneId/history`를 사용합니다. 편집과 삭제에는 조회한 `revision`이 필요합니다.
+
+## 카카오 로그인
+
+카카오 로그인은 REST API 키로 인가 코드 흐름을 사용하며, 로그인 화면의 **카카오로 계속하기**와 로그인 후 프로필 메뉴의 계정 연결을 제공합니다. 이메일과 비밀번호 로그인은 계속 사용할 수 있습니다. 카카오 식별은 카카오 회원번호를 기준으로 하며, 이메일이 같아도 계정을 자동 연결하지 않습니다. 카카오에서 검증된 이메일을 제공하고 이미 등록된 주소라면 새 계정을 만들지 않고 기존 이메일 계정으로 로그인해 연결하도록 안내합니다. 카카오가 이메일을 제공하지 않는 경우 새 계정에는 내부용 이메일이 사용됩니다. 기존 사이:다 계정과 연결하려면 그 계정에 로그인한 다음 프로필 메뉴에서 직접 연결을 시작하세요.
+
+로컬 Express 기본 주소에서 사용할 환경변수는 다음과 같습니다.
+
+```env
+KAKAO_REST_API_KEY=<카카오 앱 REST API 키>
+KAKAO_CLIENT_SECRET=<REST API 키의 클라이언트 시크릿>
+KAKAO_REDIRECT_URI=http://localhost:3000/api/auth/kakao/callback
+```
+
+카카오디벨로퍼스의 **카카오 로그인 > Redirect URI**에 `http://localhost:3000/api/auth/kakao/callback`을 정확히 등록하세요. 배포 환경에서는 서비스의 HTTPS 도메인으로 `KAKAO_REDIRECT_URI`와 등록 URI를 동일하게 설정합니다. `APP_ORIGIN`은 카카오 인증이 끝난 사용자를 돌려보낼 웹서비스 주소입니다. REST API 키와 클라이언트 시크릿은 서버의 `.env`에만 저장하세요. 서버는 OAuth 요청과 세션에서 이를 출력하지 않습니다.
+
+Vite 개발 서버(`http://localhost:5173`)를 브라우저에서 사용할 때는 `APP_ORIGIN`을 `http://localhost:5173`으로 설정하고 Redirect URI도 `http://localhost:5173/api/auth/kakao/callback`으로 바꿔 카카오디벨로퍼스에 등록하세요. Express 기본 주소로 브라우저에서 접속하는 경우에는 위의 3000번 포트 URI를 사용합니다.
+
+토큰 교환은 PKCE S256, 세션 쿠키의 일회용 `state`, 10분 만료 검증을 사용합니다. OAuth 시작 요청도 같은 출처의 POST로 제한합니다. 카카오 로그인 신규 계정은 기존 사용자 테이블 제약을 유지하기 위해 내부용 이메일 주소를 가지며 앱 화면에는 이메일 대신 카카오 계정으로 표시합니다. 이후 해당 사용자가 이메일 로그인을 추가하는 기능은 제공하지 않습니다.
+
+DB 변경은 추가 테이블 `user_identities` 하나를 만드는 `016_kakao_identities.sql`입니다. 기존 계정과 프로젝트·업무 데이터를 수정하거나 옮기지 않습니다. 실제 운영 DB 마이그레이션은 사전 확인 후 진행해야 합니다. `npm run db:migrate`는 016뿐 아니라 저장소의 다른 미적용 마이그레이션도 실행할 수 있으므로, 운영 DB에서는 실행 대상을 먼저 점검하세요. OpenAI 기능은 기존 비활성 설정을 유지합니다.
+
+## STEP 2 — 카카오톡 알림 기반
+
+`/app/settings`에서 카카오 계정 연결, `talk_message` 동의 상태, 카카오톡 알림 종류, 야간 제한, 메시지 동의 해제를 관리합니다. Kakao 로그인 세션과 메시지 API 토큰은 별도입니다. 추가 동의 OAuth는 기존 카카오 연결의 회원번호를 다시 확인하고, 동의된 토큰만 서버에서 AES-256-GCM으로 암호화해 저장합니다. `KAKAO_TOKEN_ENCRYPTION_KEY`에는 base64로 인코딩한 32바이트 키를 넣습니다. 토큰 원문은 브라우저와 로그에 보내지 않습니다. 카카오 로그인 연결 해제는 이메일 로그인 계정에서만 제공하며, 카카오 로그인만 가능한 계정은 대체 로그인 수단 없이 연결을 끊을 수 없습니다.
+
+기존 `project_notifications` 트리거를 재사용합니다. 마이그레이션 `017_kakao_notifications.sql`은 사용자별 설정, 암호화 토큰, 내부 알림당 하나의 중복 방지 후보, 실패 상태를 추가합니다. 후보에는 내부 알림 ID와 프로젝트 멤버십 키만 두며 제목·본문·편지 원문·발신자 정보는 복사하지 않습니다. 마음의 편지 Kakao 알림은 “사이:다에 새로운 마음의 편지가 도착했어요. 내용을 확인하려면 사이:다에 로그인해 주세요.”만 사용합니다. 이 마이그레이션은 `012_dashboard_notifications.sql`, `014_project_roadmap.sql`, `016_kakao_identities.sql`이 적용된 DB를 전제로 합니다. 운영 Neon에는 직접 적용하지 않았습니다.
+
+실제 발송은 `KAKAO_MESSAGE_ENABLED=false`가 기본값이고, 이번 STEP 2에서 발송 호출·예약 작업을 실행하지 않습니다. 앱 서버에 저장된 사용 동의만으로 발송 가능하다고 판단하지 않으며, Kakao 토큰 갱신이 가능한 조건도 별도로 표시합니다. Kakao의 토큰 응답 예시는 액세스 토큰 43,199초(약 12시간), 리프레시 토큰 5,184,000초(60일)를 보여 주며, 리프레시 토큰은 만료가 한 달 미만일 때 갱신 토큰이 재발급됩니다. 토큰이 없거나 동의가 없으면 발송 가능 상태로 표시하지 않습니다. API 어댑터는 Kakao 공식 “나에게 보내기” 기본 템플릿을 사용하며, 친구 메시지 어댑터는 권한 없이 호출할 수 없도록 차단합니다.
+
+### Kakao 제품 범위와 현재 사용 가능 여부
+
+| 제품 | 동의·권한·수신 대상·발신 주체 | 자동 발송·비용·현재 사이:다 범위 |
+| --- | --- | --- |
+| 나에게 보내기 | 사용자가 `talk_message`에 동의하고 토큰을 제공해야 합니다. 로그인 설정, 등록된 Redirect URI와 제품 링크 도메인도 필요합니다. 메시지는 본인과의 채팅으로 가고, 수신자 본인 계정이 API 발신 주체입니다. [REST 요구사항](https://developers.kakao.com/docs/ko/kakaotalk-message/rest-api) | API 호출은 본인 메모에 보내지만, Kakao는 메시지 API를 사용자 간 메시지 제품으로 설명하며 서비스가 사용자에게 자동 알림을 보내는 용도로 안내하지 않습니다. 따라서 비로그인 중 저장된 갱신 토큰으로 기술상 호출할 수 있어도 STEP 3의 자동 서비스 리마인드 수단으로 확정하지 않습니다. 사용 동의/토큰 저장 구조와 발송 어댑터만 준비했습니다. 메시지 제품 정책상 “나에게 보내기”는 발송 건수 제한이 없지만, 전체 쿼터 안내는 카카오톡 메시지 API 30,000건/일을 함께 표시하므로 앱 쿼터를 확인해야 합니다. [이용 범위](https://developers.kakao.com/docs/ko/kakaotalk-message/common), [전체 쿼터](https://developers.kakao.com/docs/ko/getting-started/quota), [서비스 알림 안내](https://developers.kakao.com/docs/ko/tutorial/message) |
+| 친구에게 보내기 | 발신자와 수신자 모두 같은 앱에 연결되고 `friends`와 `talk_message`에 동의해야 합니다. 수신자 Kakao UUID와 피커/친구목록 선택 UI가 필요하고, 실제 서비스에는 추가 권한 신청·심사가 필요합니다. 발신 주체는 사용자 계정입니다. 한 번에 최대 5명입니다. [친구 메시지 조건](https://developers.kakao.com/docs/ko/tutorial/message) | 사용자 선택 없는 팀원 자동 공지는 이 API로 할 수 없습니다. 승인 전 테스트는 앱 멤버로 제한되고 하루 30건 쿼터가 있습니다. 승인이 없으면 사용 불가로 둡니다. 사이:다는 실제 발송 미구현입니다. |
+| 알림톡 | 메시지를 보내는 서비스 사업자가 주체이고, 채널 친구가 아닌 고객에게도 정보성 메시지를 보낼 수 있습니다. 카카오톡 채널을 비즈니스 채널로 전환하고 홈 공개와 고객센터 정보를 설정해야 합니다. 공식 딜러사 계약, 발송 연동, 승인 템플릿 심사가 필요합니다. [알림톡 시작 조건](https://kakaobusiness.gitbook.io/main/ad/infotalk) | 자동 정보 전달이 가능한 비즈메시지 제품입니다. 수신자에게 적법하게 확보한 전화번호가 필요하며, 딜러사별 계약과 발송 단가가 있어 0원 조건을 보장할 수 없습니다. 사이:다 미연동입니다. [템플릿 심사](https://kakaobusiness.gitbook.io/main/ad/infotalk/audit) |
+| 카카오톡 공유 | JavaScript SDK와 등록한 JavaScript 도메인·제품 링크 도메인이 필요합니다. 사용자가 직접 공유를 시작하고 카카오톡 화면에서 친구/채팅방을 선택합니다. 별도 카카오 로그인이나 사용 권한 신청은 필요 없습니다. [웹 공유 설정](https://developers.kakao.com/docs/ko/tutorial/js-share) | 사용자가 고른 대상에게 수동 공유하는 기능으로 자동 알림에 맞지 않고, REST API도 없습니다. 월 기본 제공량 초과 시 유료 API 요금이 발생할 수 있습니다(현재 추가 쿼터 10원/건 할인은 2027-12-31까지 안내됨). 사이:다 미연동입니다. [쿼터와 요금](https://developers.kakao.com/docs/ko/getting-started/quota) |
+
+카카오톡 메시지의 Kakao 로그인 추가 동의는 `scope=talk_message`로 요청하고 응답에서 동의 내역을 확인합니다. Kakao Developers의 [동의항목 안내](https://developers.kakao.com/docs/ko/kakaologin/utilize)에 따르면 `talk_message`는 필수 동의를 설정할 수 없고, 선택/이용 중 동의와 기능 제한 또는 권한 신청 조건이 적용됩니다. 현재 앱의 권한 심사 상태는 이 저장소에서 알 수 없으므로, 멤버 제한이 없는 실제 서비스 기능으로 보고하지 않습니다.
+
+### STEP 2 환경변수 및 Kakao Developers 설정
+
+```env
+KAKAO_REST_API_KEY=<REST API 키>
+KAKAO_CLIENT_SECRET=<REST API 클라이언트 시크릿>
+KAKAO_REDIRECT_URI=http://localhost:3000/api/auth/kakao/callback
+KAKAO_MESSAGE_ENABLED=false
+KAKAO_TOKEN_ENCRYPTION_KEY=<base64로 인코딩한 32바이트 키>
+```
+
+로컬 Redirect URI는 `http://localhost:3000/api/auth/kakao/callback`입니다. 배포 주소를 쓰면 `https://<서비스 도메인>/api/auth/kakao/callback`을 `KAKAO_REDIRECT_URI`와 Kakao Developers **카카오 로그인 > Redirect URI**에 똑같이 등록합니다. `APP_ORIGIN`은 로그인 후 돌아갈 앱 주소입니다. Developers에서 카카오 로그인 사용 설정, `talk_message` 선택/이용 중 동의, Redirect URI, **제품 링크 관리 > 웹 도메인**을 확인하세요. 실제 외부 이용자에 대해 `talk_message` 권한이 필요한지와 제한 기능/심사 여부를 앱 관리자 화면에서 확인해야 합니다. 키나 토큰을 브라우저 변수로 옮기거나 콘솔에 출력하지 마세요.
+
+`017_kakao_notifications.sql`은 이번 단계의 기존 스키마 전제입니다. 운영 Neon은 017까지 적용된 것으로 확인됐습니다. `KAKAO_MESSAGE_ENABLED`는 `.env.example`에서 `false`로 시작하며, 이번 단계에서 참으로 바꾸지 않습니다. `OPENAI_ENABLED`, `OPENAI_COST_CONFIRMED`, `OPENAI_RECORD_ANALYSIS_ENABLED`도 모두 기존 비활성 값 그대로 둡니다.
+
+## STEP 3 자동 리마인드
+
+마이그레이션 `018_reminder_system.sql`은 기존 알림 테이블에 새 이벤트 유형과 마일스톤 링크를 추가하고 사용자별 시간대·마감 리마인드 설정을 저장합니다. 업무 완료 알림은 업무 상태가 `completed`로 바뀔 때 DB 트리거로 생성합니다. 마감 경고는 아직 완료되지 않았고 제출 기록도 없는 업무에만 생성합니다. 완료 상태와 제출 상태는 별개로 처리합니다.
+
+- `deadline_soon`은 사용자 시간대에서 다음 날 마감이며 스윕 기준 24시간 이내인 업무·마일스톤입니다. `deadline_today`와 `milestone_deadline_today`는 사용자 현지 날짜가 마감일인 경우입니다. `overdue`는 완료 전·미제출 업무, `milestone_overdue`는 완료되지 않은 마일스톤만 대상으로 합니다.
+- 업무 마감 알림은 담당자에게, 마일스톤 마감은 담당자와 프로젝트 owner/admin에게 전달합니다. 완료·일정 변경 이벤트는 기존 알림 수신 정책을 유지합니다. 내부 고유 키와 `ON CONFLICT DO NOTHING`으로 반복·동시 점검을 막습니다.
+- 홈 요약과 알림함은 기존 프로젝트 알림을 사용합니다. 업무·마일스톤 알림을 누르면 해당 항목으로 이동하고 읽음 처리를 유지합니다. 마음의 편지 알림은 기존의 일반 문구만 사용하며 편지 원문은 알림에 복사하지 않습니다.
+- 사용자는 홈에서 마감 알림 수신 여부와 IANA 시간대를 설정할 수 있습니다. 기본 시간대는 `Asia/Seoul`이며 미설정 계정에도 이 기본값을 사용합니다.
+
+마이그레이션 적용 후 로컬에서 명시적으로 점검하려면 `npm run reminders:sweep`을 실행합니다. 이 명령은 DB에 내부 알림을 생성하므로 전용 테스트 DB에서 먼저 실행하세요. `GET /api/reminders/sweep`은 `CRON_SECRET` Bearer 값이 설정된 경우에만 전체 점검을 수행합니다. 테스트용 환경 변수는 `.env.example`에서 확인할 수 있습니다.
+
+현재 운영 Neon은 017까지 적용된 상태이므로, 018이 적용되기 전에는 새 리마인드 기능과 설정이 비활성 상태로 표시됩니다. 대시보드·알림함·기존 로드맵은 017 스키마에서도 계속 열리며, 018용 새 마일스톤 알림 링크는 마이그레이션 후에만 사용됩니다.
+
+Vercel 공식 문서 기준 Hobby는 Cron을 하루 한 번까지 실행할 수 있지만 시각 정밀도는 시간 단위(설정 시각 기준 ±59분)이고 시간대는 UTC입니다. 따라서 일일 스윕은 가능해도 24시간·당일 알림의 정확한 시각을 보장하지 않습니다. Cron은 Vercel Function 호출량·사용 한도의 적용을 받습니다. 이번 변경에는 `vercel.json` Cron 설정을 추가하지 않았고, 실제 Cron도 활성화하지 않았습니다. [Cron 사용량과 정밀도](https://vercel.com/docs/cron-jobs/usage-and-pricing), [Cron 시간대 및 표현식](https://vercel.com/docs/cron-jobs), [Cron 인증](https://vercel.com/docs/cron-jobs/manage-cron-jobs#securing-cron-jobs)
+
+`KAKAO_MESSAGE_ENABLED=false`, `OPENAI_ENABLED=false`를 유지합니다. 카카오톡·알림톡 호출, OpenAI 호출, 새 유료 알림 서비스는 없습니다. 운영 Neon에는 018을 적용하지 않았습니다.
+
+## Vercel 배포
+
+`server.js`와 `src/app.js`는 CommonJS Express 앱 함수를 export합니다. `npm start`에서는 로컬 포트로만 `listen()`하고 Vercel에서는 플랫폼이 Express 함수를 실행합니다. `npm run build`는 Vite SPA를 `public/app.html` 및 `public/app-assets/`로 복사하고, `vercel.json`은 로그인·비밀번호 재설정·`/app/*` 새로고침을 SPA로 rewrite합니다. `/api/*`는 Express가 처리합니다. 레거시 화면 파일은 별도 파일명으로 보존합니다.
+
+Vercel Production 환경변수는 다음과 같습니다. 값은 저장소에 기록하지 마세요.
+
+- 필수: `DATABASE_URL` (Neon 연결), `SESSION_SECRET` (최소 32바이트 세션 서명 키), `APP_ORIGIN` (`https://sai-da.vercel.app`)
+- 카카오 로그인: `KAKAO_REST_API_KEY`, `KAKAO_CLIENT_SECRET`, `KAKAO_REDIRECT_URI=https://sai-da.vercel.app/api/auth/kakao/callback`. 같은 Redirect URI를 Kakao Developers에 등록합니다. localhost 값은 로컬 개발 전용이며 배포 환경에서는 OAuth 구성이 거부됩니다.
+- 파일 저장을 사용할 때: `SUPABASE_URL`, `SUPABASE_SECRET_KEY` 또는 `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_STORAGE_BUCKET`
+- 유지할 비활성 설정: `KAKAO_MESSAGE_ENABLED=false`, `OPENAI_ENABLED=false`, `OPENAI_COST_CONFIRMED=false`, `OPENAI_RECORD_ANALYSIS_ENABLED=false`
+
+현재 `vercel.json`에는 Cron 일정이 없습니다. Vercel 프로젝트 환경변수는 대시보드에서 별도 점검해야 합니다.

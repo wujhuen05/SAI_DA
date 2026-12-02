@@ -12,6 +12,7 @@ export default function AssistantPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const history = useRef(null);
+  const [replyCount, setReplyCount] = useState(0);
   useEffect(() => {
     if (history.current) history.current.scrollTop = history.current.scrollHeight;
   }, [messages]);
@@ -57,6 +58,7 @@ export default function AssistantPage() {
             ephemeral: true,
           },
         ]);
+      setReplyCount((count) => count + 1);
     } catch (cause) {
       setMessages((list) => list.filter(({ id }) => !String(id).startsWith('local-')));
       setQuestion(text);
@@ -89,8 +91,17 @@ export default function AssistantPage() {
         <section className="card panel chat-panel">
           <PanelHeader
             title="사이:다 도우미"
-            description="규칙 기반 DB 조회 · OpenAI API 미호출"
-            icon={<Mascot className="chat-avatar" mood="saying" />}
+            description={
+              busy ? '프로젝트 자료를 확인하고 있어요…' : '규칙 기반 DB 조회 · OpenAI API 미호출'
+            }
+            icon={
+              <Mascot
+                key={busy ? 'thinking' : replyCount}
+                className="chat-avatar"
+                mood={busy ? 'thinking-confused' : 'saying'}
+                motion={busy || replyCount > 0}
+              />
+            }
           />
           <div ref={history} className="chat-history flex-1 space-y-3" aria-live="polite">
             {loading && <p className="text-sm text-stone-500">대화를 불러오는 중…</p>}

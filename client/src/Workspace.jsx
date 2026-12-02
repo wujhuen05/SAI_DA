@@ -1,3 +1,4 @@
+import { Bell, Bot, ClipboardCheck, FileSearch, House, Mail, Route as RoadmapIcon } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { api, json, messageOf } from './api.js';
@@ -5,22 +6,27 @@ import { ProjectContext, projectRoles, useAuth } from './session.js';
 import { BRAND, ErrorNotice, NoProject, PageLoading } from './ui.jsx';
 import ProjectToast from './ProjectToast.jsx';
 import Home from './pages/Home.jsx';
+import Roadmap from './pages/Roadmap.jsx';
 import Tasks from './pages/Tasks.jsx';
 import Records from './pages/Records.jsx';
 import Assistant from './pages/Assistant.jsx';
 import Letters from './pages/Letters.jsx';
+import KakaoNotificationSettings from './pages/KakaoNotificationSettings.jsx';
 
 const pages = [
-  ['home', '내 홈', '⌂', Home],
-  ['tasks', '업무와 제출', '✓', Tasks],
-  ['records', '기록 분석', '▤', Records],
-  ['assistant', '내 AI 도우미', '✳', Assistant],
-  ['letters', '마음의 편지', '♡', Letters],
+  ['home', '내 홈', House, Home],
+  ['tasks', '업무와 제출', ClipboardCheck, Tasks],
+  ['roadmap', '프로젝트 로드맵', RoadmapIcon, Roadmap],
+  ['records', '기록 분석', FileSearch, Records],
+  ['assistant', '내 AI 도우미', Bot, Assistant],
+  ['letters', '마음의 편지', Mail, Letters],
+  ['settings', '카카오 알림', Bell, KakaoNotificationSettings],
 ];
 
 export default function Workspace() {
   const { user, setUser } = useAuth();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const accountNotice = getKakaoNotice(new URLSearchParams(search));
   const storageKey = `saida.project.${user.id}`;
   const [projectId, setProjectId] = useState(() => {
     try {
@@ -36,11 +42,14 @@ export default function Workspace() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState('');
+  const [accountError, setAccountError] = useState('');
+  const [accountBusy, setAccountBusy] = useState(false);
   const currentProject = projects.find((project) => project.id === projectId);
   const routeTitle = pages.find(([path]) => pathname === `/app/${path}`)?.[1];
 
   function selectProject(id) {
     setProjectId(id);
+    setMobileOpen(false);
     try {
       localStorage.setItem(storageKey, id);
     } catch {
@@ -113,6 +122,18 @@ export default function Workspace() {
     }
   }
 
+  async function linkKakaoAccount() {
+    setAccountBusy(true);
+    setAccountError('');
+    try {
+      const { authorizationUrl } = await api('/api/auth/kakao/link', { method: 'POST' });
+      window.location.assign(authorizationUrl);
+    } catch (error) {
+      setAccountError(messageOf(error));
+      setAccountBusy(false);
+    }
+  }
+
   function openProjects() {
     setMobileOpen(true);
     setMenu('projects');
@@ -170,7 +191,7 @@ export default function Workspace() {
               />
             )}
             <nav className="main-nav" aria-label="워크스페이스">
-              {pages.map(([path, label, icon]) => (
+              {pages.map(([path, label, Icon]) => (
                 <NavLink
                   to={`/app/${path}`}
                   key={path}
@@ -179,9 +200,13 @@ export default function Workspace() {
                     setMobileOpen(false);
                   }}
                 >
-                  <span className="nav-symbol" aria-hidden="true">
-                    {icon}
-                  </span>
+                  <Icon
+                    className="nav-symbol"
+                    size={20}
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                    focusable="false"
+                  />
                   {label}
                 </NavLink>
               ))}
@@ -190,6 +215,14 @@ export default function Workspace() {
           <div className="sidebar-bottom">
             {menu === 'profile' && (
               <div id="profile-actions" className="profile-actions">
+              {user.kakaoLinked ? (
+                <p className="profile-provider-status">카카오 계정 연결됨</p>
+              ) : (
+                <button className="profile-link-account" type="button" disabled={accountBusy} onClick={linkKakaoAccount}>
+                  카카오 계정 연결
+                </button>
+              )}
+              {accountError && <ErrorNotice>{accountError}</ErrorNotice>}
                 <button className="logout" disabled={logoutBusy} onClick={logout}>
                   {logoutBusy ? '로그아웃 중…' : '로그아웃'}
                 </button>
@@ -207,7 +240,7 @@ export default function Workspace() {
               </span>
               <span className="profile-copy">
                 <strong>{user.displayName}</strong>
-                <small>{user.email}</small>
+                <small>{user.email || '카카오 계정'}</small>
               </span>
               <span aria-hidden="true">⌃</span>
             </button>
@@ -231,6 +264,14 @@ export default function Workspace() {
               </div>
             </div>
           </header>
+          {accountNotice && (
+            <p className={`notice workspace-account-notice${accountNotice.error ? ' error' : ''}`} role="status">
+              {accountNotice.message}
+            </p>
+          )}
+          {accountError && !menu && (
+            <p className="notice error workspace-account-notice" role="alert">{accountError}</p>
+          )}
           {projectError && (
             <div className="page !py-3">
               <ErrorNotice>{projectError}</ErrorNotice>
@@ -245,7 +286,9 @@ export default function Workspace() {
                 key={path}
                 path={path}
                 element={
-                  currentProject ? (
+                  path === 'settings' ? (
+                    <Page onLinkKakao={linkKakaoAccount} onAccountChanged={() => api('/api/auth/me').then(({ user: nextUser }) => setUser(nextUser))} />
+                  ) : currentProject ? (
                     <Page key={currentProject.id} />
                   ) : loading ? (
                     <PageLoading />
@@ -261,6 +304,28 @@ export default function Workspace() {
       </div>
     </ProjectContext.Provider>
   );
+}
+
+function getKakaoNotice(params) {
+  if (params.get('kakaoLinked') === '1') {
+    return { message: '카카오 계정을 연결했습니다.' };
+  }
+  if (params.get('kakaoLogin') === '1') {
+    return { message: '카카오 계정으로 로그인했습니다.' };
+  }
+  const errorMessages = {
+    not_configured: '카카오 로그인이 아직 설정되지 않았습니다.',
+    session_unavailable: '로그인 세션을 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.',
+    link_login_required: '먼저 사이:다 계정에 로그인한 뒤 카카오 계정을 연결해 주세요.',
+    invalid_state: '로그인 요청이 만료되었거나 확인되지 않았습니다. 다시 시도해 주세요.',
+    cancelled: '카카오 로그인을 취소했습니다.',
+    account_in_use: '이 카카오 계정은 다른 사이:다 계정에 연결되어 있습니다.',
+    email_exists: '이메일이 같은 기존 계정이 있습니다. 이메일로 로그인한 뒤 프로필에서 카카오 계정을 연결해 주세요. 자동 연결하지 않았습니다.',
+    migration_required: '카카오 계정 연결을 위한 DB 마이그레이션이 먼저 필요합니다.',
+    unavailable: '카카오 로그인을 완료하지 못했습니다. 설정을 확인한 뒤 다시 시도해 주세요.'
+  };
+  const message = errorMessages[params.get('kakaoError')];
+  return message ? { message, error: true } : null;
 }
 
 function ProjectSwitcher({ projects, currentProject, choose, save }) {

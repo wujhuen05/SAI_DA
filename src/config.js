@@ -1,4 +1,8 @@
-require('dotenv').config({ quiet: true });
+require('dotenv').config({
+  path: process.env.DOTENV_CONFIG_PATH || '.env',
+  override: Boolean(process.env.DOTENV_CONFIG_PATH),
+  quiet: true,
+});
 
 const databaseUrl = process.env.DATABASE_URL?.trim() || '';
 const sessionSecret = process.env.SESSION_SECRET || '';

@@ -1,14 +1,44 @@
 const { Router } = require('express');
+const { createRewriteService, RewriteError } = require('../letters/rewrite');
 const { requirePool } = require('../db/pool');
 const { requireAuthSetup, requireAuth, projectIdParam, letterIdParam, handleDatabaseError } = require('../middleware/auth');
-
-const router = Router();
-router.use(requireAuthSetup, requireAuth);
 
 async function isMember(pool, projectId, userId) {
   const result = await pool.query('SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2', [projectId, userId]);
   return result.rowCount > 0;
 }
+
+function createRewriteRouter({ service = createRewriteService(), pool = requirePool } = {}) {
+  const router = Router();
+  router.route('/projects/:projectId/rewrite').all(requireAuthSetup, requireAuth, projectIdParam, async (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      if (!(await isMember(pool(), req.params.projectId, req.session.userId))) {
+        return res.status(404).json({ error: 'PROJECT_NOT_FOUND', message: '프로젝트를 찾을 수 없습니다.' });
+      }
+      next();
+    } catch (error) {
+      handleDatabaseError(error, res);
+    }
+  }).get((_req, res) => {
+    res.json(service.status());
+  }).post(async (req, res) => {
+    try {
+      res.json(await service.rewrite(req.session.userId, req.body));
+    } catch (error) {
+      if (error instanceof RewriteError) {
+        return res.status(error.status).json({ error: error.code, message: error.message });
+      }
+      // This route deliberately avoids logging request, response, or SDK errors.
+      res.status(502).json({ error: 'REWRITE_FAILED', message: 'AI 문장 정리를 완료하지 못했습니다.' });
+    }
+  });
+  return router;
+}
+
+const router = Router();
+router.use(createRewriteRouter());
+router.use(requireAuthSetup, requireAuth);
 
 router.get('/projects/:projectId/recipients', projectIdParam, async (req, res) => {
   try {
@@ -89,3 +119,4 @@ router.post('/projects/:projectId/send', projectIdParam, async (req, res) => {
 });
 
 module.exports = router;
+module.exports.createRewriteRouter = createRewriteRouter;

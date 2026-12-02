@@ -1,7 +1,22 @@
 const { Router } = require('express');
 const argon2 = require('argon2');
 const rateLimit = require('express-rate-limit');
+const { randomBytes, timingSafeEqual } = require('node:crypto');
 const { validPassword, hashPassword } = require('../auth/password');
+const {
+  kakaoConfig,
+  createAuthorizationRequest,
+  exchangeAuthorizationTokens,
+  exchangeAuthorizationCode,
+  getKakaoScopes,
+  getKakaoUser,
+  newOAuthCredentials
+} = require('../auth/kakao');
+const {
+  hasTokenEncryptionKey,
+  storeKakaoMessageCredentials,
+  getValidKakaoAccessToken
+} = require('../notifications/kakao-credentials');
 const { queueReset, resetPassword } = require('../auth/password-reset');
 const { resetDeliveryConfig } = require('../auth/reset-delivery');
 const { requirePool } = require('../db/pool');
@@ -33,7 +48,322 @@ function clearSessionCookie(response) {
   });
 }
 
+function saveSession(request) {
+  return new Promise((resolve, reject) => {
+    request.session.save((error) => error ? reject(error) : resolve());
+  });
+}
+
+function frontendRedirect(response, path, query = {}) {
+  const fallbackOrigin = process.env.VERCEL ? 'https://sai-da.vercel.app' : 'http://localhost:3000';
+  const appOrigin = process.env.APP_ORIGIN || fallbackOrigin;
+  let target;
+  try {
+    target = new URL(path, appOrigin);
+  } catch {
+    target = new URL(path, fallbackOrigin);
+  }
+  for (const [key, value] of Object.entries(query)) target.searchParams.set(key, value);
+  response.redirect(303, target.toString());
+}
+
+function sameState(expected, received) {
+  if (typeof expected !== 'string' || typeof received !== 'string') return false;
+  const expectedBytes = Buffer.from(expected);
+  const receivedBytes = Buffer.from(received);
+  return expectedBytes.length === receivedBytes.length && timingSafeEqual(expectedBytes, receivedBytes);
+}
+
+async function linkKakaoIdentity(userId, providerUserId) {
+  const client = await requirePool().connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      "SELECT user_id FROM user_identities WHERE provider = 'kakao' AND provider_user_id = $1",
+      [providerUserId]
+    );
+    if (existing.rowCount) {
+      await client.query('COMMIT');
+      return existing.rows[0].user_id === userId ? 'already_linked' : 'already_used';
+    }
+    await client.query(
+      "INSERT INTO user_identities (provider, provider_user_id, user_id) VALUES ('kakao', $1, $2)",
+      [providerUserId, userId]
+    );
+    await client.query('COMMIT');
+    return 'linked';
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.code === '23505') return 'already_used';
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function findKakaoAccount(providerUserId) {
+  const result = await requirePool().query(
+    "SELECT user_id FROM user_identities WHERE provider = 'kakao' AND provider_user_id = $1",
+    [providerUserId]
+  );
+  return result.rows[0]?.user_id || null;
+}
+
+async function findEmailAccount(email) {
+  const result = await requirePool().query('SELECT 1 FROM users WHERE email = $1', [email]);
+  return result.rowCount > 0;
+}
+
+async function createKakaoAccount(providerUserId, displayName) {
+  const client = await requirePool().connect();
+  try {
+    await client.query('BEGIN');
+    const existing = await client.query(
+      "SELECT user_id FROM user_identities WHERE provider = 'kakao' AND provider_user_id = $1",
+      [providerUserId]
+    );
+    if (existing.rowCount) {
+      await client.query('COMMIT');
+      return existing.rows[0].user_id;
+    }
+
+    const internalEmail = `kakao+${providerUserId}@identity.saida.invalid`;
+    const passwordHash = await argon2.hash(randomBytes(48).toString('base64url'));
+    const created = await client.query(
+      'INSERT INTO users (email, display_name, password_hash) VALUES ($1, $2, $3) RETURNING id',
+      [internalEmail, displayName, passwordHash]
+    );
+    const userId = created.rows[0].id;
+    await client.query(
+      "INSERT INTO user_identities (provider, provider_user_id, user_id) VALUES ('kakao', $1, $2)",
+      [providerUserId, userId]
+    );
+    await client.query('COMMIT');
+    return userId;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    if (error.code === '23505') {
+      const existingUserId = await findKakaoAccount(providerUserId);
+      if (existingUserId) return existingUserId;
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 router.use(requireAuthSetup);
+
+async function startKakaoOAuth(request, response, intent) {
+  response.set('Cache-Control', 'no-store');
+  const config = kakaoConfig();
+  if (!config) {
+    return response.status(503).json({
+      error: 'KAKAO_NOT_CONFIGURED', message: '카카오 로그인 환경변수 설정이 필요합니다.'
+    });
+  }
+  if (!request.session) {
+    return response.status(503).json({ error: 'SESSION_UNAVAILABLE', message: '로그인 세션을 사용할 수 없습니다.' });
+  }
+  if (intent === 'message-consent' && !hasTokenEncryptionKey()) {
+    return response.status(503).json({
+      error: 'KAKAO_TOKEN_ENCRYPTION_NOT_CONFIGURED',
+      message: '카카오 알림 토큰 암호화 설정이 필요합니다.'
+    });
+  }
+
+  try {
+    const schema = await requirePool().query(
+      "SELECT to_regclass('public.user_identities') IS NOT NULL AS available"
+    );
+    if (!schema.rows[0].available) {
+      return response.status(503).json({
+        error: 'KAKAO_MIGRATION_REQUIRED', message: '카카오 계정 연결을 위한 DB 마이그레이션이 필요합니다.'
+      });
+    }
+    let expectedProviderUserId = null;
+    if (intent === 'message-consent') {
+      const identity = await requirePool().query(
+        "SELECT provider_user_id FROM user_identities WHERE provider='kakao' AND user_id=$1",
+        [request.session.userId]
+      );
+      if (!identity.rowCount) {
+        return response.status(409).json({
+          error: 'KAKAO_ACCOUNT_NOT_LINKED',
+          message: '먼저 카카오 계정을 사이:다 계정에 연결해 주세요.'
+        });
+      }
+      expectedProviderUserId = identity.rows[0].provider_user_id;
+    }
+    const { state, verifier } = newOAuthCredentials();
+    request.session.kakaoOAuth = {
+      state,
+      verifier,
+      intent,
+      userId: ['link', 'message-consent'].includes(intent) ? request.session.userId : null,
+      expectedProviderUserId,
+      createdAt: Date.now()
+    };
+    await saveSession(request);
+    response.json({ authorizationUrl: createAuthorizationRequest({
+      ...config,
+      state,
+      verifier,
+      scope: intent === 'message-consent' ? 'talk_message' : undefined
+    }) });
+  } catch {
+    response.status(503).json({ error: 'KAKAO_UNAVAILABLE', message: '카카오 로그인을 시작할 수 없습니다.' });
+  }
+}
+
+router.post('/kakao', async (request, response) => startKakaoOAuth(request, response, 'login'));
+router.post('/kakao/link', requireAuth, async (request, response) => startKakaoOAuth(request, response, 'link'));
+router.post('/kakao/message-consent', requireAuth, async (request, response) =>
+  startKakaoOAuth(request, response, 'message-consent'));
+
+router.delete('/kakao/link', requireAuth, async (request, response) => {
+  const userId = request.session.userId;
+  try {
+    const account = await requirePool().query('SELECT email FROM users WHERE id=$1', [userId]);
+    if (!account.rowCount) return response.status(404).json({ error: 'ACCOUNT_NOT_FOUND', message: '계정을 찾을 수 없습니다.' });
+    if (account.rows[0].email.startsWith('kakao+') && account.rows[0].email.endsWith('@identity.saida.invalid')) {
+      return response.status(409).json({
+        error: 'ALTERNATE_LOGIN_REQUIRED',
+        message: '이 계정은 카카오 로그인만 사용합니다. 이메일 로그인 수단을 먼저 준비한 뒤 연결을 해제해 주세요.'
+      });
+    }
+    const identity = await requirePool().query(
+      "SELECT 1 FROM user_identities WHERE user_id=$1 AND provider='kakao'", [userId]
+    );
+    if (!identity.rowCount) return response.status(404).json({ error: 'KAKAO_ACCOUNT_NOT_LINKED', message: '연결된 카카오 계정이 없습니다.' });
+
+    let providerConsentRevoked = false;
+    const stored = await requirePool().query('SELECT 1 FROM kakao_message_credentials WHERE user_id=$1', [userId]);
+    if (stored.rowCount) {
+      try {
+        const accessToken = await getValidKakaoAccessToken(requirePool(), userId);
+        const scopes = await getKakaoScopes(accessToken);
+        if (scopes.some((scope) => scope.id === 'talk_message' && scope.agreed && scope.revocable)) {
+          await revokeKakaoScopes(accessToken, ['talk_message']);
+          providerConsentRevoked = true;
+        }
+      } catch {
+        providerConsentRevoked = false;
+      }
+    }
+
+    const client = await requirePool().connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("DELETE FROM user_identities WHERE user_id=$1 AND provider='kakao'", [userId]);
+      await client.query('DELETE FROM kakao_message_credentials WHERE user_id=$1', [userId]);
+      await client.query(`UPDATE kakao_notification_preferences SET notifications_enabled=false,
+        assignment_enabled=false,deadline_enabled=false,project_enabled=false,letter_enabled=false,updated_at=now()
+        WHERE user_id=$1`, [userId]);
+      await client.query(`UPDATE kakao_notification_outbox SET status='cancelled',
+        reason_code='message_consent_required',updated_at=now()
+        WHERE user_id=$1 AND status IN ('candidate','blocked')`, [userId]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+    response.json({ accountUnlinked: true, providerConsentRevoked, projectDataPreserved: true });
+  } catch (error) {
+    handleDatabaseError(error, response);
+  }
+});
+
+router.get('/kakao/callback', async (request, response) => {
+  response.set('Cache-Control', 'no-store');
+  response.set('Referrer-Policy', 'no-referrer');
+  const attempt = request.session?.kakaoOAuth;
+  const isMessageConsent = attempt?.intent === 'message-consent';
+  const returnPath = isMessageConsent ? '/app/settings' : attempt?.intent === 'link' ? '/app/home' : '/login';
+  const redirectError = (code) => frontendRedirect(response, returnPath,
+    isMessageConsent ? { kakaoMessageError: code } : { kakaoError: code });
+  if (!attempt || Date.now() - attempt.createdAt > 10 * 60 * 1000
+      || !sameState(attempt.state, request.query.state)) {
+    return redirectError('invalid_state');
+  }
+
+  delete request.session.kakaoOAuth;
+  try {
+    await saveSession(request);
+  } catch {
+    return redirectError('unavailable');
+  }
+
+  if (request.query.error) {
+    return redirectError('cancelled');
+  }
+  const code = request.query.code;
+  const config = kakaoConfig();
+  if (typeof code !== 'string' || code.length > 4096 || !config) {
+    return redirectError('unavailable');
+  }
+
+  try {
+    if (isMessageConsent) {
+      if (!request.session?.userId || request.session.userId !== attempt.userId) {
+        return frontendRedirect(response, '/login', { kakaoMessageError: 'login_required' });
+      }
+      const token = await exchangeAuthorizationTokens({ code, verifier: attempt.verifier, config });
+      const kakaoUser = await getKakaoUser(token.access_token);
+      if (kakaoUser.providerUserId !== attempt.expectedProviderUserId) {
+        return redirectError('account_mismatch');
+      }
+      const currentIdentity = await requirePool().query(
+        "SELECT provider_user_id FROM user_identities WHERE provider='kakao' AND user_id=$1",
+        [attempt.userId]
+      );
+      if (currentIdentity.rows[0]?.provider_user_id !== attempt.expectedProviderUserId) {
+        return redirectError('account_mismatch');
+      }
+      const scopes = await getKakaoScopes(token.access_token);
+      const grantedScopes = scopes
+        .filter((scope) => scope?.agreed === true)
+        .map((scope) => scope.id)
+        .filter((scope) => typeof scope === 'string');
+      if (!grantedScopes.includes('talk_message')) return redirectError('consent_missing');
+      await storeKakaoMessageCredentials(requirePool(), attempt.userId, token, grantedScopes);
+      return frontendRedirect(response, '/app/settings', { kakaoMessage: 'connected' });
+    }
+
+    const accessToken = await exchangeAuthorizationCode({ code, verifier: attempt.verifier, config });
+    const kakaoUser = await getKakaoUser(accessToken);
+    if (attempt.intent === 'link') {
+      if (!request.session?.userId || request.session.userId !== attempt.userId) {
+        return frontendRedirect(response, '/login', { kakaoError: 'link_login_required' });
+      }
+      const result = await linkKakaoIdentity(attempt.userId, kakaoUser.providerUserId);
+      if (result === 'already_used') {
+        return frontendRedirect(response, '/app/home', { kakaoError: 'account_in_use' });
+      }
+      return frontendRedirect(response, '/app/home', { kakaoLinked: '1' });
+    }
+
+    const linkedUserId = await findKakaoAccount(kakaoUser.providerUserId);
+    if (!linkedUserId && kakaoUser.email && await findEmailAccount(kakaoUser.email)) {
+      return frontendRedirect(response, '/login', { kakaoError: 'email_exists' });
+    }
+    const userId = linkedUserId || await createKakaoAccount(kakaoUser.providerUserId, kakaoUser.displayName);
+    await startSession(request, userId);
+    frontendRedirect(response, '/app/home', { kakaoLogin: '1' });
+  } catch (error) {
+    if (isMessageConsent) {
+      if (error.code === '42P01' || error.code === '42703') return redirectError('migration_required');
+      if (error.code === 'KAKAO_TOKEN_ENCRYPTION_KEY_REQUIRED') return redirectError('encryption_not_configured');
+      return redirectError('unavailable');
+    }
+    if (error.code === '42P01' || error.code === '42703') {
+      return frontendRedirect(response, returnPath, { kakaoError: 'migration_required' });
+    }
+    handleDatabaseError(error, response);
+  }
+});
 
 router.post('/register', async (request, response) => {
   const { displayName, email, password } = request.body || {};
@@ -154,15 +484,32 @@ router.post('/logout', async (request, response) => {
 
 router.get('/me', requireAuth, async (request, response) => {
   try {
+    const identitiesTable = await requirePool().query(
+      "SELECT to_regclass('public.user_identities') IS NOT NULL AS available"
+    );
+    const kakaoIdentityAvailable = identitiesTable.rows[0].available;
     const result = await requirePool().query(
-      'SELECT id, email, display_name FROM users WHERE id = $1',
+      kakaoIdentityAvailable
+        ? `SELECT u.id,
+            CASE WHEN u.email LIKE 'kakao+%@identity.saida.invalid' THEN NULL ELSE u.email END AS email,
+            u.display_name,
+            EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id AND i.provider = 'kakao') AS kakao_linked
+           FROM users u WHERE u.id = $1`
+        : 'SELECT id, email, display_name, false AS kakao_linked FROM users WHERE id = $1',
       [request.session.userId]
     );
     if (!result.rowCount) {
       return request.session.destroy(() => response.status(401).json({ error: 'AUTHENTICATION_REQUIRED', message: '로그인이 필요합니다.' }));
     }
     const user = result.rows[0];
-    response.json({ user: { id: user.id, email: user.email, displayName: user.display_name } });
+    response.json({
+      user: {
+        id: user.id,
+        email: user.email,
+        displayName: user.display_name,
+        kakaoLinked: user.kakao_linked
+      }
+    });
   } catch (error) {
     handleDatabaseError(error, response);
   }

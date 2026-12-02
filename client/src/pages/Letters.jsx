@@ -2,8 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, dateTime, json, messageOf } from '../api.js';
 import { projectRoles, useProjects } from '../session.js';
-import { Mascot, MascotNotice, PanelHeader, StepTrail, PageHeading, ErrorNotice } from '../ui.jsx';
-import '../../../public/js/letter-mock.js';
+import {
+  Mascot,
+  MascotNotice,
+  RPGDialogue,
+  PanelHeader,
+  StepTrail,
+  PageHeading,
+  ErrorNotice,
+} from '../ui.jsx';
 
 export default function Letters() {
   const { currentProject: project } = useProjects();
@@ -13,8 +20,15 @@ export default function Letters() {
   const [inbox, setInbox] = useState([]);
   const [selectedId, setSelectedId] = useState('');
   const [original, setOriginal] = useState('');
-  const [draft, setDraft] = useState(null);
-  const [note, setNote] = useState('');
+  const [draft, setDraft] = useState('');
+  const [source, setSource] = useState('');
+  const [tone, setTone] = useState('soft');
+  const [audience, setAudience] = useState('teammate');
+  const [consent, setConsent] = useState(false);
+  const [availability, setAvailability] = useState(null);
+  const [rewriting, setRewriting] = useState(false);
+  const [rewriteError, setRewriteError] = useState('');
+  const rewriteRequest = useRef(null);
   const [recipient, setRecipient] = useState('');
   const [approved, setApproved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -42,28 +56,56 @@ export default function Letters() {
   useEffect(() => {
     const controller = new AbortController();
     load(controller.signal);
-    return () => controller.abort();
+    api(`${endpoint}/rewrite`, { signal: controller.signal })
+      .then(setAvailability)
+      .catch((cause) => {
+        if (!controller.signal.aborted) setAvailability({ available: false, message: messageOf(cause) });
+      });
+    return () => {
+      controller.abort();
+      rewriteRequest.current?.abort();
+    };
   }, [endpoint]);
 
   function clearDraft() {
     setOriginal('');
-    setDraft(null);
+    setDraft('');
     setRecipient('');
-    setNote('');
+    setSource('');
+    setConsent(false);
+    setRewriteError('');
     setApproved(false);
   }
 
-  function polish() {
-    const result = window.mockPolishLetter(original);
-    setDraft(result.draft);
-    setNote(result.note);
+  async function polish() {
+    if (!availability?.available || !original.trim() || !consent || rewriting || busy) return;
+    const controller = new AbortController();
+    rewriteRequest.current = controller;
+    setRewriting(true);
+    setRewriteError('');
     setApproved(false);
-    setNotice('');
+    setConsent(false);
+    try {
+      const { draft: result, source: provider } = await api(`${endpoint}/rewrite`, {
+        ...json('POST', { original, tone, audience, externalConsent: true }),
+        signal: controller.signal,
+      });
+      if (!['openai', 'mock'].includes(provider) || typeof result !== 'string' || !result.trim()) {
+        throw new Error('검토할 수 있는 전달문을 받지 못했습니다.');
+      }
+      setDraft(result);
+      setSource(provider);
+      setNotice('');
+    } catch (cause) {
+      if (!controller.signal.aborted) setRewriteError(messageOf(cause));
+    } finally {
+      if (!controller.signal.aborted) setRewriting(false);
+    }
   }
 
   async function send(event) {
     event.preventDefault();
-    if (!draft?.trim() || !recipient || !approved || busy) return;
+    if (!draft?.trim() || !recipient || !approved || busy || rewriting) return;
     const recipientIds = recipient === '__team__' ? recipients.map(({ id }) => id) : [recipient];
     const signature = JSON.stringify([draft, recipientIds]);
     if (pendingSend.current?.signature !== signature) {
@@ -138,103 +180,180 @@ export default function Letters() {
         <form className="card panel letter-panel grid max-w-3xl gap-4" onSubmit={send}>
           <PanelHeader
             title="비공개 상담"
-            description="원문은 이 화면에서만 유지됩니다."
-            icon={!draft && !notice ? <Mascot className="panel-mascot" mood="saying" /> : null}
+            description="프로젝트에 원문을 공유하지 않습니다. 수신자는 승인된 전달문만 받습니다."
           />
+          {!source && !notice && !rewriting && (
+            <RPGDialogue mood="saying">
+              전하고 싶은 말을 편하게 적어 보세요. 보낼 문안은 직접 확인할 수 있어요.
+            </RPGDialogue>
+          )}
+          {rewriting && (
+            <MascotNotice mood="thinking-confused">전달하기 좋은 문장을 정리하고 있어요.</MascotNotice>
+          )}
           <StepTrail
             label="편지 작성 단계"
             steps={['작성', '정리', '확인', '전달']}
-            current={notice && !original ? 3 : approved || recipient ? 2 : draft !== null ? 1 : 0}
+            current={notice && !draft ? 3 : draft.trim() ? 2 : rewriting || original.trim() ? 1 : 0}
           />
+          {availability?.available ? (
+            <fieldset className="grid gap-3" disabled={busy || rewriting}>
+              <legend className="font-semibold">OpenAI로 문장 정리</legend>
+              <label className="field">
+                상담 원문
+                <textarea
+                  className="textarea min-h-36"
+                  maxLength={2000}
+                  value={original}
+                  onChange={(event) => {
+                    setOriginal(event.target.value);
+                    setConsent(false);
+                  }}
+                />
+              </label>
+              <div className="form-grid">
+                <label className="field">
+                  말투
+                  <select
+                    className="select"
+                    value={tone}
+                    onChange={(event) => {
+                      setTone(event.target.value);
+                      setConsent(false);
+                    }}
+                  >
+                    <option value="soft">부드럽게</option>
+                    <option value="polite">정중하게</option>
+                    <option value="concise">간결하게</option>
+                  </select>
+                </label>
+                <label className="field">
+                  수신 대상 유형
+                  <select
+                    className="select"
+                    value={audience}
+                    onChange={(event) => {
+                      setAudience(event.target.value);
+                      setConsent(false);
+                    }}
+                  >
+                    <option value="teammate">팀원</option>
+                    <option value="team">팀 전체</option>
+                    <option value="instructor">교수·지도자</option>
+                    <option value="other">기타 상대</option>
+                  </select>
+                </label>
+              </div>
+              <p className="notice">
+                문장 정리를 요청하면 상담 원문, 말투, 수신 대상 유형을 OpenAI에 전송합니다. 실제 수신자
+                정보는 전송하지 않습니다. 원문에서 이름·연락처 등 민감한 정보를 지워 주세요. OpenAI의
+                기본 오남용 모니터링 로그에는 내용이 최대 30일 보관될 수 있습니다.{' '}
+                <a
+                  className="underline"
+                  href="https://developers.openai.com/api/docs/guides/your-data"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  데이터 처리 정책
+                </a>
+              </p>
+              <label className="letter-approval">
+                <input
+                  type="checkbox"
+                  checked={consent}
+                  onChange={(event) => setConsent(event.target.checked)}
+                />
+                이번 문장 정리를 위해 위 내용을 OpenAI에 전송하는 데 동의합니다.
+              </label>
+              <button
+                className="button secondary w-fit"
+                type="button"
+                disabled={!original.trim() || !consent}
+                onClick={polish}
+              >
+                {rewriting ? '정리 중…' : 'OpenAI로 정리하기'}
+              </button>
+            </fieldset>
+          ) : (
+            <p className="notice" role="status">
+              {availability?.message ??
+                'AI 문장 정리 상태를 확인하고 있어요. 전달문은 직접 작성할 수 있어요.'}
+            </p>
+          )}
+          <ErrorNotice withMascot>{rewriteError}</ErrorNotice>
+          {source && (
+            <MascotNotice mood="saying">
+              {source === 'openai' ? 'OpenAI 생성 초안' : '테스트용 모의 응답'} · 확인하고 직접 수정할 수
+              있어요.
+            </MascotNotice>
+          )}
           <label className="field">
-            나만 보는 원문
+            최종 전달문
             <textarea
               className="textarea min-h-36"
               maxLength={4000}
-              value={original}
-              disabled={busy}
+              value={draft}
+              required
+              disabled={busy || rewriting}
               onChange={(event) => {
-                setOriginal(event.target.value);
-                setDraft(null);
+                setDraft(event.target.value);
+                setNotice('');
                 setApproved(false);
               }}
             />
           </label>
+          <label className="field">
+            수신 대상
+            <select
+              className="select"
+              required
+              value={recipient}
+              disabled={busy || rewriting || loading}
+              onChange={(event) => {
+                setRecipient(event.target.value);
+                setApproved(false);
+              }}
+            >
+              <option value="">{loading ? '수신자 불러오는 중…' : '프로젝트 멤버 선택'}</option>
+              {recipients.map((person) => (
+                <option key={person.id} value={person.id}>
+                  {person.displayName} · {projectRoles[person.role]}
+                </option>
+              ))}
+              {recipients.length > 0 && <option value="__team__">프로젝트 팀원 전체</option>}
+            </select>
+          </label>
+          {!loading && !recipients.length && (
+            <p className="text-sm text-stone-600">
+              프로젝트에 다른 팀원이 합류하면 편지를 보낼 수 있어요.
+            </p>
+          )}
+          <label className="letter-approval">
+            <input
+              type="checkbox"
+              checked={approved}
+              disabled={busy || rewriting}
+              onChange={(event) => setApproved(event.target.checked)}
+            />
+            문안과 수신 대상을 확인했으며 익명 전달을 승인합니다.
+          </label>
+          <p className="text-xs text-stone-600">
+            받는 사람에게 이름이 표시되지 않습니다. 전달 확인을 위한 내부 기록은 서버에 남습니다.
+          </p>
           <button
-            type="button"
-            className="button secondary w-fit"
-            onClick={polish}
-            disabled={!original.trim() || busy}
+            className="button w-fit"
+            disabled={busy || rewriting || !recipient || !approved || !draft.trim()}
           >
-            규칙 기반 Mock 정리
+            {busy ? '전달 중…' : '편지 전달'}
           </button>
-          {original && (
-            <button type="button" className="button ghost w-fit" disabled={busy} onClick={clearDraft}>
+          {(original || draft) && (
+            <button
+              type="button"
+              className="button ghost w-fit"
+              disabled={busy || rewriting}
+              onClick={clearDraft}
+            >
               초안 지우기
             </button>
-          )}
-          {draft !== null && (
-            <>
-              <MascotNotice mood="thinking-confused">{note}</MascotNotice>
-              <label className="field">
-                최종 전달문
-                <textarea
-                  className="textarea min-h-36"
-                  maxLength={4000}
-                  value={draft}
-                  required
-                  disabled={busy}
-                  onChange={(event) => {
-                    setDraft(event.target.value);
-                    setApproved(false);
-                  }}
-                />
-              </label>
-              <label className="field">
-                수신 대상
-                <select
-                  className="select"
-                  required
-                  value={recipient}
-                  disabled={busy || loading}
-                  onChange={(event) => {
-                    setRecipient(event.target.value);
-                    setApproved(false);
-                  }}
-                >
-                  <option value="">{loading ? '수신자 불러오는 중…' : '프로젝트 멤버 선택'}</option>
-                  {recipients.map((person) => (
-                    <option key={person.id} value={person.id}>
-                      {person.displayName} · {projectRoles[person.role]}
-                    </option>
-                  ))}
-                  {recipients.length > 0 && <option value="__team__">프로젝트 팀원 전체</option>}
-                </select>
-              </label>
-              {!loading && !recipients.length && (
-                <p className="text-sm text-stone-600">
-                  프로젝트에 다른 팀원이 합류하면 편지를 보낼 수 있어요.
-                </p>
-              )}
-              <label className="letter-approval">
-                <input
-                  type="checkbox"
-                  checked={approved}
-                  disabled={busy}
-                  onChange={(event) => setApproved(event.target.checked)}
-                />
-                문안과 수신 대상을 확인했으며 익명 전달을 승인합니다.
-              </label>
-              <p className="text-xs text-stone-600">
-                받는 사람에게 이름이 표시되지 않습니다. 전달 확인을 위한 내부 기록은 서버에 남습니다.
-              </p>
-              <button
-                className="button w-fit"
-                disabled={busy || !recipient || !approved || !draft.trim()}
-              >
-                {busy ? '전달 중…' : '편지 전달'}
-              </button>
-            </>
           )}
           {notice && <MascotNotice mood="good">{notice}</MascotNotice>}
         </form>

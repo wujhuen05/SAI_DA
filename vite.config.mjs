@@ -19,6 +19,7 @@ export default defineConfig({
   build: {
     outDir: path.join(root, 'dist'),
     emptyOutDir: true,
+    assetsDir: 'app-assets',
     sourcemap: false,
   },
 });

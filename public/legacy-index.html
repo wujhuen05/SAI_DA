@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f0fbe8">
+    <meta name="description" content="흩어진 대화는 잇고, 못다 한 말은 전하다. 사이:다 협업 플랫폼">
+    <title>사이:다 | 팀 프로젝트를 잇는 AI 협업</title>
+    <link rel="stylesheet" href="/css/styles.css">
+  <script src="/js/letter-mock.js" defer></script>
+  <script src="/js/app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell" id="app-shell" hidden>
+      <aside class="sidebar" id="sidebar" aria-label="주 메뉴">
+        <a class="brand" href="#home" data-view="home" aria-label="사이:다 홈">
+          <img class="brand-logo" src="/assets/brand/KakaoTalk_Photo_2026-11-28-16-39-19%20001.png" alt="사이:다 로고">
+          <span class="brand-fallback" hidden>사이:다</span>
+        </a>
+
+        <button class="workspace-switcher" id="workspace-picker" type="button" aria-haspopup="dialog">
+          <span class="workspace-avatar">S</span>
+          <span class="workspace-copy"><strong id="current-project-name">프로젝트 불러오는 중</strong><small>내 워크스페이스</small></span>
+          <span class="switch-chevron" aria-hidden="true">⌄</span>
+        </button>
+        <button class="workspace-create" id="workspace-create" type="button">＋ 새 프로젝트 만들기</button>
+
+        <p class="nav-label">WORKSPACE</p>
+        <nav class="primary-nav" aria-label="워크스페이스 메뉴">
+          <button class="nav-item is-active" data-view="home"><span class="nav-icon" aria-hidden="true">⌂</span><span>내 홈</span></button>
+          <button class="nav-item" data-view="dashboard"><span class="nav-icon" aria-hidden="true">▦</span><span>프로젝트 대시보드</span></button>
+          <button class="nav-item" data-view="tasks"><span class="nav-icon" aria-hidden="true">✓</span><span>업무와 제출</span><span class="nav-count">3</span></button>
+          <button class="nav-item" data-view="records"><span class="nav-icon" aria-hidden="true">↗</span><span>기록 분석</span></button>
+        </nav>
+
+        <p class="nav-label nav-label-spaced">PERSONAL</p>
+        <nav class="primary-nav" aria-label="개인 메뉴">
+          <button class="nav-item" data-view="assistant"><span class="nav-icon nav-spark" aria-hidden="true">✳</span><span>내 AI 도우미</span><span class="online-dot" aria-label="현재 화면"></span></button>
+          <button class="nav-item letter-link" data-view="assistant" data-mode="letter"><span class="nav-icon" aria-hidden="true">♡</span><span>마음의 편지</span></button>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div class="prototype-note"><span class="status-pip"></span><span id="workspace-service-status">서비스 상태 확인 중</span></div>
+          <div class="profile-row"><span class="profile-avatar" id="profile-initial">사</span><span class="profile-copy"><strong id="profile-name">로그인 사용자</strong><small id="profile-email">계정</small></span></div>
+          <button class="logout-button" id="logout-button" type="button"><span>로그아웃</span><span aria-hidden="true">↗</span></button>
+        </div>
+      </aside>
+
+      <div class="main-column">
+        <header class="topbar">
+          <button class="icon-button menu-button" id="menu-toggle" aria-label="메뉴 열기" aria-expanded="false">☰</button>
+          <div class="breadcrumb"><span id="breadcrumb-project-name">프로젝트</span><span class="breadcrumb-divider">/</span><strong id="page-title">내 홈</strong></div>
+          <div class="topbar-actions"><span class="prototype-pill"><span></span> LLM 미호출 · 시연 모드</span><button class="icon-button notification-button" id="notification-button" data-go="dashboard" aria-label="프로젝트 알림 보기" title="프로젝트 알림 보기">♧<i></i><span class="notification-count" id="notification-count" hidden>0</span></button><span class="top-avatar" id="top-avatar">사</span></div>
+        </header>
+
+        <main id="app-content" class="page-content" tabindex="-1"></main>
+        <footer class="app-footer"><span>사이:다 <span aria-hidden="true">·</span> 흩어진 대화는 잇고, 못다 한 말은 전하다.</span><span>개인정보 보호를 우선합니다</span></footer>
+      </div>
+    </div>
+    <dialog class="project-dialog" id="project-dialog" aria-labelledby="project-dialog-title">
+      <div class="project-dialog-header"><div><p class="eyebrow">YOUR WORKSPACES</p><h2 id="project-dialog-title">프로젝트 관리</h2></div><button class="icon-button" type="button" data-close-project-dialog aria-label="닫기">×</button></div>
+      <div class="project-dialog-body">
+        <section class="project-picker-section"><h3>내 프로젝트</h3><div id="project-options" class="project-options" aria-live="polite"></div></section>
+        <section class="selected-project-panel" id="selected-project-panel"><h3>프로젝트 정보</h3><div id="selected-project-details" class="project-members"><p class="project-helper">목록에서 프로젝트를 선택하세요.</p></div></section>
+        <div class="project-actions-grid">
+          <form id="create-project-form" class="project-form"><h3>새 프로젝트 만들기</h3><label for="new-project-name">프로젝트명</label><input id="new-project-name" name="name" maxlength="100" required placeholder="예: 서비스 기획 팀플"><label for="new-project-description">설명 <span>선택</span></label><textarea id="new-project-description" name="description" maxlength="1000" rows="2" placeholder="프로젝트 소개"></textarea><button class="button" type="submit">프로젝트 생성</button></form>
+          <form id="join-project-form" class="project-form"><h3>초대 코드로 참여</h3><label for="invite-code">초대 코드</label><input id="invite-code" name="inviteCode" required minlength="12" maxlength="32" autocomplete="off" placeholder="초대 코드 입력"><p class="project-helper">프로젝트 소유자나 관리자가 공유한 코드를 입력하세요.</p><button class="button secondary" type="submit">프로젝트 참여</button></form>
+        </div>
+        <p id="project-dialog-status" class="project-dialog-status" role="status" aria-live="polite"></p>
+      </div>
+    </dialog>
+    <div class="mobile-scrim" id="mobile-scrim" hidden></div>
+    <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+  </body>
+</html>

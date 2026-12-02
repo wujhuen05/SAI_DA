@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 export const BRAND = '/assets/brand/KakaoTalk_Photo_2026-11-28-16-39-19%20002.png';
 const mascotAssets = {
@@ -13,13 +13,34 @@ const mascotAssets = {
   difficulty: 'mascot-difficulty.png',
 };
 
-export function Mascot({ mood = 'default', alt = '', className = '' }) {
-  return (
+export function Mascot({
+  mood = 'default',
+  alt = '',
+  className = '',
+  motion = false,
+  interactive = false,
+}) {
+  const [reaction, setReaction] = useState(0);
+  const image = (
     <img
+      key={reaction}
       className={`mascot ${className}`}
       src={`/assets/mascot/${encodeURIComponent(mascotAssets[mood])}`}
       alt={alt}
+      data-mascot-motion={motion ? mood : undefined}
+      data-mascot-play={reaction > 0 ? '' : undefined}
     />
+  );
+  if (!interactive) return image;
+  return (
+    <button
+      className="mascot-interactive"
+      type="button"
+      aria-label="마스코트에 인사하기"
+      onClick={() => setReaction((previous) => previous + 1)}
+    >
+      {image}
+    </button>
   );
 }
 
@@ -39,7 +60,7 @@ export function PanelHeader({ title, description, action, icon, className = '' }
 export function EmptyState({ mood = 'default', title, children, action }) {
   return (
     <section className="empty-state">
-      <Mascot mood={mood} />
+      <Mascot mood={mood} motion />
       <strong>{title}</strong>
       {children && <p>{children}</p>}
       {action}
@@ -63,12 +84,41 @@ export function StepTrail({ steps, current, label }) {
   );
 }
 
+export function RPGDialogue({
+  mood = 'default',
+  children,
+  action,
+  dismiss,
+  className = '',
+  role,
+  interactive = false,
+}) {
+  return (
+    <div className={`rpg-dialogue ${className}`} role={role} data-mood={mood}>
+      <div className="rpg-portrait">
+        <Mascot mood={mood} motion interactive={interactive} />
+      </div>
+      <div className="rpg-bubble">
+        <div className="rpg-heading">
+          <span className="rpg-speaker">사이:다 도우미</span>
+          {dismiss && (
+            <button type="button" className="toast-close" onClick={dismiss} aria-label="알림 닫기">
+              ×
+            </button>
+          )}
+        </div>
+        <div className="rpg-copy">{children}</div>
+        {action && <div className="rpg-action">{action}</div>}
+      </div>
+    </div>
+  );
+}
+
 export function MascotNotice({ mood, children }) {
   return (
-    <div className="notice mascot-notice" role="status">
-      <Mascot mood={mood} />
+    <RPGDialogue mood={mood} className="mascot-notice" role="status">
       {children}
-    </div>
+    </RPGDialogue>
   );
 }
 
@@ -108,12 +158,16 @@ export function PageLoading() {
   );
 }
 export function ErrorNotice({ children, withMascot = false }) {
-  return children ? (
-    <p className={`notice error ${withMascot ? 'mascot-notice' : ''}`} role="alert">
-      {withMascot && <Mascot mood="difficulty" />}
-      <span>{children}</span>
+  if (!children) return null;
+  return withMascot ? (
+    <RPGDialogue mood="difficulty" role="alert">
+      {children}
+    </RPGDialogue>
+  ) : (
+    <p className="notice error" role="alert">
+      {children}
     </p>
-  ) : null;
+  );
 }
 
 export function TaskSubmissionTag({ task }) {
@@ -121,6 +175,7 @@ export function TaskSubmissionTag({ task }) {
   if (state === 'submitted') return <span className="tag task-status green">제출 완료</span>;
   if (state === 'late_submitted') return <span className="tag task-status amber">지각 제출</span>;
   if (state === 'overdue') return <span className="tag task-status red">미제출 · 마감 초과</span>;
+  if (state === 'deadline_today') return <span className="tag task-status amber">오늘 마감</span>;
   if (state === 'deadline_soon') return <span className="tag task-status amber">마감 임박</span>;
   return <span className="tag task-status">미제출</span>;
 }

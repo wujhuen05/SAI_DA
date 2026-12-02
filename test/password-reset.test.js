@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const test = require('node:test');
 const request = require('supertest');
-const { app, pool } = require('../server');
+const app = require('../src/app');
+const { pool } = require('../src/db/pool');
 const { getSetupStatus } = require('../src/config');
 const { resetDeliveryConfig } = require('../src/auth/reset-delivery');
 

@@ -9,8 +9,11 @@ const { getSetupStatus, sessionSecret } = require('./config');
 const { pool } = require('./db/pool');
 const { storageConfig } = require('./storage');
 const authRoutes = require('./routes/auth');
+const kakaoNotificationRoutes = require('./routes/kakao-notifications');
+const reminderRoutes = require('./routes/reminders').router;
 const projectRoutes = require('./routes/projects');
 const dashboardRoutes = require('./routes/dashboard');
+const roadmapRoutes = require('./routes/roadmap');
 const workRoutes = require('./routes/work');
 const assistantRoutes = require('./routes/assistant');
 const letterRoutes = require('./routes/letters');
@@ -95,6 +98,8 @@ app.get('/api/health', async (_request, response) => {
   const setup = getSetupStatus();
   let databaseConnected = false;
   let databaseMigrated = false;
+  let kakaoNotificationSchemaReady = false;
+  let reminderSchemaReady = false;
   if (pool) {
     try {
       await pool.query('SELECT 1');
@@ -115,12 +120,28 @@ app.get('/api/health', async (_request, response) => {
           AND to_regclass('public.record_analysis_items') IS NOT NULL
           AND to_regclass('public.record_analysis_task_reviews') IS NOT NULL
           AND to_regclass('public.record_analysis_source_messages') IS NOT NULL
+          AND to_regclass('public.record_analysis_drafts_openai_source_idx') IS NOT NULL
           AND to_regclass('public.assistant_conversations') IS NOT NULL
           AND to_regclass('public.assistant_messages') IS NOT NULL
           AND to_regclass('public.private_letters') IS NOT NULL
           AND to_regclass('public.project_notifications') IS NOT NULL AS migrated
       `);
       databaseMigrated = schema.rows[0].migrated;
+      if (databaseMigrated) {
+        const kakaoSchema = await pool.query(`
+          SELECT to_regclass('public.kakao_notification_preferences') IS NOT NULL
+            AND to_regclass('public.kakao_message_credentials') IS NOT NULL
+            AND to_regclass('public.kakao_notification_outbox') IS NOT NULL AS ready
+        `);
+        kakaoNotificationSchemaReady = kakaoSchema.rows[0].ready;
+        const reminderSchema = await pool.query(`
+          SELECT to_regclass('public.user_reminder_preferences') IS NOT NULL
+            AND EXISTS(SELECT 1 FROM information_schema.columns
+              WHERE table_schema='public' AND table_name='project_notifications'
+                AND column_name='related_milestone_id') AS ready
+        `);
+        reminderSchemaReady = reminderSchema.rows[0].ready;
+      }
     } catch {
       databaseConnected = false;
     }
@@ -130,12 +151,15 @@ app.get('/api/health', async (_request, response) => {
     status: ready ? 'ok' : 'setup_required',
     database: { configured: setup.databaseConfigured, connected: databaseConnected, migrated: databaseMigrated },
     session: { configured: setup.sessionConfigured },
-    features: { authentication: ready, projects: ready, work: ready && databaseMigrated, collaborationRecords: ready && databaseMigrated, mockAnalysis: ready && databaseMigrated, projectAssistant: ready && databaseMigrated, privateLetters: ready && databaseMigrated, projectDashboard: ready && databaseMigrated, notifications: ready && databaseMigrated, ai: false, fileStorage: Boolean(storageConfig()) }
+    features: { authentication: ready, projects: ready, work: ready && databaseMigrated, collaborationRecords: ready && databaseMigrated, mockAnalysis: ready && databaseMigrated, projectAssistant: ready && databaseMigrated, privateLetters: ready && databaseMigrated, projectDashboard: ready && databaseMigrated, notifications: ready && databaseMigrated, kakaoNotifications: ready && kakaoNotificationSchemaReady, reminders: ready && reminderSchemaReady, ai: false, fileStorage: Boolean(storageConfig()) }
   });
 });
 
 app.use('/api/auth', authLimiter, authRoutes);
+app.use('/api/kakao-notifications', kakaoNotificationRoutes);
+app.use('/api/reminders', reminderRoutes);
 app.use('/api/projects', dashboardRoutes);
+app.use('/api/projects', roadmapRoutes);
 app.use('/api/projects', projectRoutes);
 app.use('/api/work', workRoutes);
 app.use('/api/assistant', assistantRoutes);
@@ -147,12 +171,13 @@ app.use('/api', (_request, response) => {
 app.get('/favicon.ico', (_request, response) => response.status(204).end());
 const clientEntry = path.join(clientBuildDirectory, 'index.html');
 const sendLegacyApp = (request, response) => {
-  const page = request.session?.userId ? 'index.html' : 'login.html';
+  const page = request.session?.userId ? 'legacy-index.html' : 'legacy-login.html';
   response.sendFile(path.join(publicDirectory, page));
 };
 const sendClientApp = (request, response, next) => {
-  if (!fs.existsSync(clientEntry)) return next();
-  return response.sendFile(clientEntry, { maxAge: 0 });
+  const entry = fs.existsSync(clientEntry) ? clientEntry : path.join(publicDirectory, 'app.html');
+  if (!fs.existsSync(entry)) return next();
+  return response.sendFile(entry, { maxAge: 0 });
 };
 
 app.get(['/legacy', '/index.html'], sendLegacyApp);
@@ -168,4 +193,4 @@ app.use((error, _request, response, _next) => {
   handleDatabaseError(error, response);
 });
 
-module.exports = { app, pool };
+module.exports = app;

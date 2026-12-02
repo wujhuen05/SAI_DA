@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 import React, { useEffect, useRef, useState } from 'react';
 import { api, dateTime, json, messageOf } from '../api.js';
 import { useAuth, useProjects } from '../session.js';
@@ -13,6 +14,8 @@ import {
 const statuses = { not_started: '시작 전', in_progress: '진행 중', completed: '완료', blocked: '보류' };
 
 export default function Tasks() {
+  const [params] = useSearchParams();
+  const linkedTask = params.get('task');
   const { currentProject: project } = useProjects();
   const [clock, setClock] = useState(Date.now);
   const [offset, setOffset] = useState(0);
@@ -36,6 +39,9 @@ export default function Tasks() {
   const [notice, setNotice] = useState('');
   const [creating, setCreating] = useState(false);
   const [filter, setFilter] = useState('');
+  useEffect(() => {
+    if (linkedTask) setFilter('');
+  }, [linkedTask]);
   const isAdmin = ['owner', 'admin'].includes(project.role);
   const endpoint = `/api/work/projects/${project.id}/tasks`;
   const visibleTasks = filter ? tasks.filter((task) => task.status === filter) : tasks;
@@ -68,7 +74,13 @@ export default function Tasks() {
         subtitle="진행 상태와 결과물 제출을 확인하세요."
         action={
           isAdmin && (
-            <button className="button" onClick={() => setCreating(!creating)}>
+            <button
+              className="button"
+              onClick={() => {
+                setCreating(!creating);
+                setNotice('');
+              }}
+            >
               ＋ 업무 만들기
             </button>
           )
@@ -99,17 +111,27 @@ export default function Tasks() {
         ))}
       </div>
       <ErrorNotice withMascot>{error}</ErrorNotice>
+      {linkedTask && !loading && !error && !tasks.some((task) => task.id === linkedTask) && (
+        <p className="notice">연결된 업무를 이 프로젝트에서 찾을 수 없어요.</p>
+      )}
       {notice && (
-        <p className="notice mb-3" role="status">
-          {notice}
-        </p>
+        <div className="mb-3">
+          <MascotNotice mood="good">{notice}</MascotNotice>
+        </div>
       )}
       {loading ? (
         <p role="status">업무를 불러오는 중…</p>
       ) : (
-        <section className="stack">
+        <section className="task-list" aria-label="업무 목록">
           {visibleTasks.map((task) => (
-            <TaskCard key={task.id} task={task} now={clock + offset} isAdmin={isAdmin} reload={reload} />
+            <TaskCard
+              key={task.id}
+              task={task}
+              highlighted={linkedTask === task.id}
+              now={clock + offset}
+              isAdmin={isAdmin}
+              reload={reload}
+            />
           ))}
           {!visibleTasks.length && !error && (
             <EmptyState
@@ -192,8 +214,15 @@ function TaskForm({ members, endpoint, close, saved }) {
   );
 }
 
-function TaskCard({ task, isAdmin, reload, now }) {
+function TaskCard({ task, isAdmin, reload, now, highlighted }) {
   const detailRef = useRef(null);
+  useEffect(() => {
+    const detail = detailRef.current;
+    if (!detail || !highlighted) return;
+    detail.open = true;
+    detail.scrollIntoView({ block: 'center' });
+    detail.querySelector('summary')?.focus({ preventScroll: true });
+  }, [highlighted]);
   const submissionRef = useRef(null);
   const [expanded, setExpanded] = useState(false);
   const { user } = useAuth();
@@ -221,6 +250,7 @@ function TaskCard({ task, isAdmin, reload, now }) {
     event.preventDefault();
     const form = event.currentTarget;
     const url = new FormData(form).get('url');
+    setNotice('');
     run(async () => {
       const { submission } = await api(`${endpoint}/submission-links`, json('POST', { url }));
       form.reset();
@@ -234,20 +264,23 @@ function TaskCard({ task, isAdmin, reload, now }) {
   return (
     <article className="card task-card">
       <details ref={detailRef} onToggle={(event) => setExpanded(event.currentTarget.open)}>
-        <summary className="task-summary">
+        <summary className="task-summary task-row">
           <span className="task-summary-copy">
             <strong>{task.title}</strong>
-            <span className="task-meta">
-              {task.assigneeName || '담당자 미지정'} · {dateTime(task.dueAt)}
+            <span className="task-meta">담당 · {task.assigneeName || '미지정'}</span>
+          </span>
+          <span className="task-badges">
+            <span
+              className={`tag task-status ${{ in_progress: 'mint', completed: 'green', blocked: 'amber' }[task.status] ?? ''}`}
+            >
+              {statuses[task.status]}
             </span>
+            <TaskSubmissionTag task={task} />
           </span>
-          <span
-            className={`tag task-status ${{ in_progress: 'mint', completed: 'green', blocked: 'amber' }[task.status] ?? ''}`}
-          >
-            {statuses[task.status]}
+          <span className="task-deadline">
+            <span>마감 · {dateTime(task.dueAt)}</span>
+            <small>{remainingTime(task.dueAt, now)}</small>
           </span>
-          <TaskSubmissionTag task={task} />
-          <span className="task-meta">{remainingTime(task.dueAt, now)}</span>
         </summary>
         <p className="mt-4 text-sm leading-6">{task.description || '설명이 없습니다.'}</p>
         <p className="mt-2 text-sm text-stone-600">
@@ -290,8 +323,8 @@ function TaskCard({ task, isAdmin, reload, now }) {
                   required
                 />
               </label>
-              <button className="button" disabled={busy}>
-                링크 제출
+              <button className="button" disabled={busy} aria-busy={busy}>
+                {busy ? '처리 중…' : '링크 제출'}
               </button>
             </form>
           )}

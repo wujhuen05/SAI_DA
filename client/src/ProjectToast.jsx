@@ -1,15 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
-import { Mascot } from './ui.jsx';
+import { RPGDialogue } from './ui.jsx';
 
 const eventMoods = {
   task_assigned: 'reminder-speak',
   task_updated: 'reminder-speak',
   deadline_soon: 'reminder-warning',
+  deadline_today: 'reminder-warning',
   overdue: 'reminder-warning',
+  task_completed: 'good',
   submission: 'good',
   late_submission: 'good',
   new_letter: 'saying',
+  milestone_deadline_soon: 'reminder-warning',
+  milestone_deadline_today: 'reminder-warning',
+  milestone_overdue: 'reminder-warning',
+  milestone_completed: 'good',
+  milestone_schedule_changed: 'reminder-speak',
 };
 
 export default function ProjectToast({ projectId, userId }) {
@@ -70,21 +77,21 @@ export default function ProjectToast({ projectId, userId }) {
   return (
     <div className="toast-region" aria-live="polite" aria-atomic="true">
       {toast && (
-        <div className="project-toast">
-          <Mascot mood={eventMoods[toast.event_type]} />
-          <div>
-            <strong>{toast.title}</strong>
+        <RPGDialogue
+          key={toast.id}
+          mood={eventMoods[toast.event_type]}
+          className="project-toast"
+          dismiss={() => setToast(null)}
+        >
+          <strong>
+            {toast.event_type === 'new_letter' ? '새 마음의 편지가 도착했어요.' : toast.title}
+          </strong>
+          {toast.event_type === 'new_letter' ? (
+            <p>받은 편지함에서 확인할 수 있어요.</p>
+          ) : (
             <p>{toast.body}</p>
-          </div>
-          <button
-            className="toast-close"
-            type="button"
-            aria-label="알림 닫기"
-            onClick={() => setToast(null)}
-          >
-            ×
-          </button>
-        </div>
+          )}
+        </RPGDialogue>
       )}
     </div>
   );

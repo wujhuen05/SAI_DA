@@ -1,3 +1,4 @@
+const { reminderSweep, reminderSchemaReady } = require('../reminders/sweep');
 const { Router } = require('express');
 const { requirePool } = require('../db/pool');
 const { requireAuthSetup, requireAuth, projectIdParam, handleDatabaseError } = require('../middleware/auth');
@@ -9,26 +10,6 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}
 async function assertProjectMember(pool, projectId, userId) {
   const result = await pool.query('SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2', [projectId, userId]);
   return result.rowCount > 0;
-}
-
-async function generateDeadlineNotifications(pool, projectId) {
-  await pool.query(`
-    INSERT INTO project_notifications(project_id,recipient_user_id,event_type,event_key,title,body,related_task_id)
-    SELECT t.project_id,pm.user_id,
-      CASE WHEN t.due_at < now() THEN 'overdue' ELSE 'deadline_soon' END,
-      CASE WHEN t.due_at < now() THEN 'deadline-overdue:' ELSE 'deadline-soon:' END
-        ||t.id::text||':'||extract(epoch FROM t.due_at)::bigint::text,
-      CASE WHEN t.due_at < now() THEN '마감이 지났고 결과물이 미제출 상태입니다' ELSE '24시간 이내에 마감되는 업무가 있습니다' END,
-      t.title,t.id
-    FROM tasks t
-    JOIN project_members pm ON pm.project_id=t.project_id
-      AND ((t.assignee_id IS NOT NULL AND pm.user_id=t.assignee_id)
-        OR (t.assignee_id IS NULL AND pm.role IN ('owner','admin')))
-    WHERE t.project_id=$1 AND t.due_at<=now()+interval '24 hours'
-      AND NOT EXISTS(SELECT 1 FROM task_submissions s WHERE s.task_id=t.id)
-      AND NOT EXISTS(SELECT 1 FROM task_submission_links l WHERE l.task_id=t.id)
-    ON CONFLICT(project_id,recipient_user_id,event_key) DO NOTHING
-  `, [projectId]);
 }
 
 const submissionsCte = `
@@ -49,7 +30,16 @@ router.get('/:projectId/dashboard', projectIdParam, async (req, res) => {
     const userId = req.session.userId;
     if (!(await assertProjectMember(pool, projectId, userId))) return res.status(404).json({ error: 'PROJECT_NOT_FOUND', message: '프로젝트를 찾을 수 없습니다.' });
 
-    await generateDeadlineNotifications(pool, projectId);
+    const reminderStatus = await reminderSweep(pool, { projectId });
+    const reminderTimeZone = reminderStatus.available
+      ? "coalesce(pref.time_zone,'Asia/Seoul')"
+      : "'Asia/Seoul'";
+    const reminderPreferenceJoin = reminderStatus.available
+      ? 'LEFT JOIN user_reminder_preferences pref ON pref.user_id=t.assignee_id'
+      : '';
+    const milestoneNotificationColumn = reminderStatus.available
+      ? 'related_milestone_id'
+      : 'NULL::uuid AS related_milestone_id';
     const [summaryResult, taskResult, myTaskResult, recordResult, decisionResult, teamResult, speakerResult, clockResult, notificationResult, unreadResult] = await Promise.all([
       pool.query(`${submissionsCte}, clock AS (SELECT now() AS server_now)
         SELECT count(*)::int AS total,
@@ -57,19 +47,33 @@ router.get('/:projectId/dashboard', projectIdParam, async (req, res) => {
           count(*) FILTER(WHERE t.status='completed')::int AS completed,
           count(*) FILTER(WHERE coalesce(s.submission_count,0)>0)::int AS submitted,
           count(*) FILTER(WHERE coalesce(s.submission_count,0)=0)::int AS not_submitted,
-          count(*) FILTER(WHERE coalesce(s.submission_count,0)=0 AND t.due_at>c.server_now AND t.due_at<=c.server_now+interval '24 hours')::int AS deadline_soon,
-          count(*) FILTER(WHERE coalesce(s.submission_count,0)=0 AND t.due_at<=c.server_now)::int AS overdue,
+          count(*) FILTER(WHERE t.status<>'completed' AND t.assignee_id IS NOT NULL
+            AND coalesce(s.submission_count,0)=0 AND t.due_at>c.server_now
+            AND (t.due_at AT TIME ZONE ${reminderTimeZone})::date
+              <> (c.server_now AT TIME ZONE ${reminderTimeZone})::date
+            AND t.due_at<=c.server_now+interval '24 hours')::int AS deadline_soon,
+          count(*) FILTER(WHERE t.status<>'completed' AND t.assignee_id IS NOT NULL
+            AND coalesce(s.submission_count,0)=0 AND t.due_at>c.server_now
+            AND (t.due_at AT TIME ZONE ${reminderTimeZone})::date
+              = (c.server_now AT TIME ZONE ${reminderTimeZone})::date)::int AS deadline_today,
+          count(*) FILTER(WHERE t.status<>'completed' AND t.assignee_id IS NOT NULL
+            AND coalesce(s.submission_count,0)=0 AND t.due_at<=c.server_now)::int AS overdue,
           count(*) FILTER(WHERE coalesce(s.latest_submission_late,false))::int AS late_submitted
-        FROM tasks t CROSS JOIN clock c LEFT JOIN submission_rollup s ON s.task_id=t.id WHERE t.project_id=$1`, [projectId]),
+        FROM tasks t CROSS JOIN clock c LEFT JOIN submission_rollup s ON s.task_id=t.id
+        ${reminderPreferenceJoin} WHERE t.project_id=$1`, [projectId]),
       pool.query(`${submissionsCte}, clock AS (SELECT now() AS server_now)
         SELECT t.id,t.title,t.status,t.assignee_id,u.display_name AS assignee_name,t.due_at,t.updated_at,
           coalesce(s.submission_count,0)::int AS submission_count,s.latest_submission_at,s.latest_submission_late,
           c.server_now,floor(extract(epoch FROM (t.due_at-c.server_now)))::bigint AS seconds_to_due,
           CASE WHEN coalesce(s.submission_count,0)>0 THEN CASE WHEN s.latest_submission_late THEN 'late_submitted' ELSE 'submitted' END
-            WHEN t.due_at<c.server_now THEN 'overdue'
+            WHEN t.status='completed' THEN 'not_submitted'
+            WHEN t.due_at<=c.server_now THEN 'overdue'
+            WHEN (t.due_at AT TIME ZONE ${reminderTimeZone})::date
+              = (c.server_now AT TIME ZONE ${reminderTimeZone})::date THEN 'deadline_today'
             WHEN t.due_at<=c.server_now+interval '24 hours' THEN 'deadline_soon' ELSE 'not_submitted' END AS submission_state
         FROM tasks t CROSS JOIN clock c LEFT JOIN submission_rollup s ON s.task_id=t.id
-        LEFT JOIN users u ON u.id=t.assignee_id WHERE t.project_id=$1
+        LEFT JOIN users u ON u.id=t.assignee_id
+        ${reminderPreferenceJoin} WHERE t.project_id=$1
         ORDER BY CASE WHEN coalesce(s.submission_count,0)=0 AND t.due_at<c.server_now THEN 0
           WHEN coalesce(s.submission_count,0)=0 THEN 1 ELSE 2 END,t.due_at LIMIT 20`, [projectId]),
       pool.query(`${submissionsCte}, clock AS (SELECT now() AS server_now)
@@ -77,10 +81,14 @@ router.get('/:projectId/dashboard', projectIdParam, async (req, res) => {
           coalesce(s.submission_count,0)::int AS submission_count,s.latest_submission_at,s.latest_submission_late,
           c.server_now,floor(extract(epoch FROM (t.due_at-c.server_now)))::bigint AS seconds_to_due,
           CASE WHEN coalesce(s.submission_count,0)>0 THEN CASE WHEN s.latest_submission_late THEN 'late_submitted' ELSE 'submitted' END
-            WHEN t.due_at<c.server_now THEN 'overdue'
+            WHEN t.status='completed' THEN 'not_submitted'
+            WHEN t.due_at<=c.server_now THEN 'overdue'
+            WHEN (t.due_at AT TIME ZONE ${reminderTimeZone})::date
+              = (c.server_now AT TIME ZONE ${reminderTimeZone})::date THEN 'deadline_today'
             WHEN t.due_at<=c.server_now+interval '24 hours' THEN 'deadline_soon' ELSE 'not_submitted' END AS submission_state
         FROM tasks t CROSS JOIN clock c LEFT JOIN submission_rollup s ON s.task_id=t.id
-        LEFT JOIN users u ON u.id=t.assignee_id WHERE t.project_id=$1 AND t.assignee_id=$2
+        LEFT JOIN users u ON u.id=t.assignee_id
+        ${reminderPreferenceJoin} WHERE t.project_id=$1 AND t.assignee_id=$2
         ORDER BY CASE WHEN coalesce(s.submission_count,0)=0 AND t.due_at<c.server_now THEN 0
           WHEN coalesce(s.submission_count,0)=0 THEN 1 ELSE 2 END,t.due_at LIMIT 8`, [projectId,userId]),
       pool.query(`SELECT id::text,original_name,created_at,status,'stored_record' AS source_kind
@@ -132,7 +140,7 @@ router.get('/:projectId/dashboard', projectIdParam, async (req, res) => {
             coalesce(json_agg(json_build_object('recordName',original_name,'occurredAt',occurred_at)) FILTER(WHERE rn<=2),'[]'::json) AS evidence
           FROM ranked GROUP BY speaker ORDER BY max(occurred_at) DESC NULLS LAST LIMIT 12`, [projectId]),
       pool.query('SELECT now() AS server_now'),
-      pool.query(`SELECT id,event_type,title,body,related_task_id,created_at,read_at
+      pool.query(`SELECT id,event_type,title,body,related_task_id,${milestoneNotificationColumn},created_at,read_at
         FROM project_notifications WHERE project_id=$1 AND recipient_user_id=$2
         ORDER BY created_at DESC LIMIT 30`, [projectId,userId]),
       pool.query('SELECT count(*)::int AS count FROM project_notifications WHERE project_id=$1 AND recipient_user_id=$2 AND read_at IS NULL',[projectId,userId])
@@ -162,8 +170,12 @@ router.get('/:projectId/notifications', projectIdParam, async (req, res) => {
   try {
     const pool = requirePool();
     if (!(await assertProjectMember(pool, req.params.projectId, req.session.userId))) return res.status(404).json({ error: 'PROJECT_NOT_FOUND' });
+    const reminderStatus = await reminderSweep(pool, { projectId: req.params.projectId });
+    const milestoneNotificationColumn = reminderStatus.available
+      ? 'related_milestone_id'
+      : 'NULL::uuid AS related_milestone_id';
     const [result,unread] = await Promise.all([
-      pool.query(`SELECT id,event_type,title,body,related_task_id,created_at,read_at
+      pool.query(`SELECT id,event_type,title,body,related_task_id,${milestoneNotificationColumn},created_at,read_at
         FROM project_notifications WHERE project_id=$1 AND recipient_user_id=$2 ORDER BY created_at DESC LIMIT 100`, [req.params.projectId,req.session.userId]),
       pool.query('SELECT count(*)::int AS count FROM project_notifications WHERE project_id=$1 AND recipient_user_id=$2 AND read_at IS NULL',[req.params.projectId,req.session.userId])
     ]);
@@ -176,9 +188,12 @@ router.patch('/:projectId/notifications/:notificationId/read', projectIdParam, a
   try {
     const pool = requirePool();
     if (!(await assertProjectMember(pool, req.params.projectId, req.session.userId))) return res.status(404).json({ error: 'PROJECT_NOT_FOUND' });
+    const milestoneNotificationColumn = await reminderSchemaReady(pool)
+      ? 'related_milestone_id'
+      : 'NULL::uuid AS related_milestone_id';
     const result = await pool.query(`UPDATE project_notifications SET read_at=coalesce(read_at,now())
       WHERE id=$1 AND project_id=$2 AND recipient_user_id=$3
-      RETURNING id,event_type,title,body,related_task_id,created_at,read_at`, [req.params.notificationId,req.params.projectId,req.session.userId]);
+      RETURNING id,event_type,title,body,related_task_id,${milestoneNotificationColumn},created_at,read_at`, [req.params.notificationId,req.params.projectId,req.session.userId]);
     if (!result.rowCount) return res.status(404).json({ error: 'NOTIFICATION_NOT_FOUND' });
     res.json({ notification: result.rows[0] });
   } catch (error) { handleDatabaseError(error, res); }

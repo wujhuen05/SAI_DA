@@ -72,3 +72,35 @@ test('task comparison treats unrelated candidates as new without a confident mat
   assert.equal(result.type, 'new_candidate');
   assert.equal(result.uncertain, true);
 });
+
+test('KakaoTalk CSV handles BOM, CRLF, commas, escaped quotes and multiline messages', () => {
+  const text = [
+    '\uFEFFDate,User,Message',
+    '2026-12-01 13:05:20,민지,"첫 줄, ""인용""',
+    '둘째 줄"',
+    '',
+    '2026. 12. 1. 오후 1:06,진우,다음 메시지'
+  ].join('\r\n');
+  assert.deepEqual(workRoutes.parseRecordMessages(text, '.csv'), [
+    { content: '첫 줄, "인용"\r\n둘째 줄', speaker: '민지', occurredAt: '2026-12-01T04:05:20.000Z', lineNumber: 2 },
+    { content: '다음 메시지', speaker: '진우', occurredAt: '2026-12-01T04:06:00.000Z', lineNumber: 5 }
+  ]);
+});
+
+test('KakaoTalk CSV and TXT use the same fingerprint for equivalent messages', () => {
+  const [csv] = workRoutes.parseRecordMessages('Message,User,Date\n같은 메시지,민지,2026-12-01T13:05:00+09:00', '.csv');
+  const [txt] = workRoutes.parseRecordMessages('2026년 12월 1일\n[오후 1:05] 민지 : 같은 메시지', '.txt');
+  assert.equal(workRoutes.messageFingerprint(csv), workRoutes.messageFingerprint(txt));
+});
+
+test('KakaoTalk CSV rejects wrong headers, inconsistent columns, unclosed quotes and invalid dates', () => {
+  for (const [text, error] of [
+    ['Time,Name,Content\n2026-12-01,민지,메시지', /Date, User, Message 열/],
+    ['Date,User,Message\n2026-12-01 13:05,민지,메시지,추가값', /2번째 줄.*열 개수/],
+    ['Date,User,Message\n2026-12-01 13:05,민지,"닫히지 않은 메시지', /따옴표 형식/],
+    ['Date,User,Message\n2026-02-30 13:05,민지,메시지', /2번째 줄.*날짜·시간/],
+    ['Date,User,Message\n2026-12-01 13:05,,메시지', /2번째 줄.*발화자/]
+  ]) {
+    assert.throws(() => workRoutes.parseRecordMessages(text, '.csv'), error);
+  }
+});

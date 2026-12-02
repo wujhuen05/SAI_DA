@@ -4,7 +4,8 @@ const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const request = require('supertest');
-const { app, pool } = require('../server');
+const app = require('../src/app');
+const { pool } = require('../src/db/pool');
 const { getSetupStatus } = require('../src/config');
 const { storageConfig } = require('../src/storage');
 
@@ -15,10 +16,10 @@ test('React routes serve the built SPA while legacy pages remain available', asy
     context.skip('Run npm run build before checking React routes.');
     return;
   }
-  for (const route of ['/', '/app', '/login', '/forgot-password', '/reset-password', '/app/home', '/app/tasks', '/app/records', '/app/assistant', '/app/letters']) {
+  for (const route of ['/', '/app', '/login', '/forgot-password', '/reset-password', '/app/home', '/app/tasks', '/app/roadmap', '/app/records', '/app/assistant', '/app/letters', '/app/settings']) {
     const response = await request(app).get(route);
     assert.equal(response.status, 200, `${route} should serve the React app`);
-    assert.match(response.text, /assets\/index-.*\.js/);
+    assert.match(response.text, /app-assets\/index-.*\.js/);
   }
   const legacy = await request(app).get('/login.html');
   assert.equal(legacy.status, 200);
@@ -388,6 +389,62 @@ test('Neon auth, session, project, invite and membership flow', async (context) 
       });
       assert.equal(unavailableFileStorage.status, 503);
       assert.equal(unavailableFileStorage.body.error, 'OBJECT_STORAGE_REQUIRED');
+    }
+
+    const openaiPath = `/api/work/projects/${projectId}/record-analysis`;
+    const analysisBody = { originalName: '분담표.md', text: '* 최종 보고서 작성 - 1명 (선하)' };
+    assert.equal((await request(app).post(`${openaiPath}/estimate`).send(analysisBody)).status, 401);
+    assert.equal((await member.post(`/api/work/projects/${isolatedProjectId}/record-analysis/estimate`).send(analysisBody)).status, 404);
+    const estimate = await member.post(`${openaiPath}/estimate`).send(analysisBody);
+    assert.equal(estimate.status, 200);
+    assert.equal(estimate.body.requests, 1);
+    assert.ok(estimate.body.estimatedUsd > 0);
+    assert.match(estimate.body.confirmation, /^[a-f0-9]{64}$/);
+    if (process.env.OPENAI_ENABLED !== 'true' || process.env.OPENAI_COST_CONFIRMED !== 'true'
+      || process.env.OPENAI_RECORD_ANALYSIS_ENABLED !== 'true') {
+      assert.equal((await member.get(openaiPath)).body.available, false);
+      const blocked = await member.post(openaiPath).send({
+        ...analysisBody, externalConsent: true, confirmation: estimate.body.confirmation,
+      });
+      assert.equal(blocked.status, 503);
+      assert.equal(blocked.body.error, 'OPENAI_DISABLED');
+    }
+    const recordsPath = `/api/work/projects/${projectId}/analysis-drafts`;
+    const csvHeader = 'Date,User,Message\r\n';
+    const csvMessage = '2026-12-01 13:05:20,민지,"회의 결정: 사진, ""도표""를 넣기로 했습니다.\r\n자료를 준비합니다."';
+    const csvText = '\uFEFF' + csvHeader + csvMessage;
+    const csvDraft = await member.post(recordsPath).send({ originalName: '카카오톡 대화.CSV', text: csvText });
+    assert.equal(csvDraft.status, 201);
+    assert.equal(csvDraft.body.draft.original_name, '카카오톡 대화.CSV');
+    assert.equal(csvDraft.body.draft.source_kind, 'kakao');
+    assert.equal(csvDraft.body.draft.mode, 'mock');
+    const csvItem = csvDraft.body.draft.items.find((item) => item.category === 'decision');
+    assert.deepEqual(csvItem.evidence, [
+      { lineNumber: 2, excerpt: '회의 결정: 사진, "도표"를 넣기로 했습니다.\r\n자료를 준비합니다.' }
+    ]);
+    assert.equal((await owner.post(`/api/work/analysis-drafts/${csvDraft.body.draft.id}/items/${csvItem.id}/review`)
+      .send({ decision: 'approve' })).status, 200);
+
+    const followupCsv = await member.post(recordsPath).send({
+      originalName: '추가 대화.csv',
+      text: csvText + '\r\n2026-12-01 13:20:10,진우,회의 결정: 발표 자료를 함께 검토하기로 했습니다.'
+    });
+    assert.equal(followupCsv.status, 201);
+    assert.equal(followupCsv.body.draft.duplicate_message_count, 1);
+
+    const wrongCsv = await member.post(recordsPath).send({
+      originalName: '잘못된.csv', text: '날짜,이름,내용\n2026-12-01,민지,안녕하세요'
+    });
+    assert.equal(wrongCsv.status, 400);
+    assert.equal(wrongCsv.body.error, 'INVALID_KAKAO_CSV');
+    assert.match(wrongCsv.body.message, /Date, User, Message 열/);
+
+    for (const extension of ['txt', 'md', 'csv']) {
+      const oversized = await member.post(recordsPath).send({
+        originalName: `초과.${extension}`, text: 'x'.repeat(2 * 1024 * 1024 + 1)
+      });
+      assert.equal(oversized.status, 400);
+      assert.equal(oversized.body.error, 'INVALID_ANALYSIS_INPUT');
     }
 
     const stored = await pool.query('SELECT count(*)::int AS count FROM projects WHERE id = $1', [projectId]);

@@ -7,12 +7,15 @@ import { BRAND } from '../ui.jsx';
 export default function LoginPage({ initialNotice = '' }) {
   const { setUser } = useAuth();
   const navigate = useNavigate();
-  const { state } = useLocation();
+  const { state, search } = useLocation();
+  const kakaoError = new URLSearchParams(search).get('kakaoError');
   const [register, setRegister] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState(
-    state?.passwordReset ? '비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.' : initialNotice,
+    state?.passwordReset
+      ? '비밀번호가 변경되었습니다. 새 비밀번호로 로그인해 주세요.'
+      : initialNotice || kakaoErrorMessage(kakaoError),
   );
   async function submit(event) {
     event.preventDefault();
@@ -27,6 +30,17 @@ export default function LoginPage({ initialNotice = '' }) {
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
+      setBusy(false);
+    }
+  }
+  async function startKakaoLogin() {
+    setBusy(true);
+    setError('');
+    try {
+      const { authorizationUrl } = await api('/api/auth/kakao', { method: 'POST' });
+      window.location.assign(authorizationUrl);
+    } catch (cause) {
+      setError(messageOf(cause));
       setBusy(false);
     }
   }
@@ -93,6 +107,10 @@ export default function LoginPage({ initialNotice = '' }) {
           <button className="button w-full" disabled={busy}>
             {busy ? '처리 중…' : register ? '회원가입' : '로그인'}
           </button>
+          <div className="auth-divider" aria-hidden="true">또는</div>
+          <button className="button kakao w-full" type="button" disabled={busy} onClick={startKakaoLogin}>
+            카카오로 계속하기
+          </button>
           <button
             className="button secondary w-full"
             type="button"
@@ -108,4 +126,19 @@ export default function LoginPage({ initialNotice = '' }) {
       </section>
     </main>
   );
+}
+
+function kakaoErrorMessage(code) {
+  const messages = {
+    not_configured: '카카오 로그인이 아직 설정되지 않았습니다.',
+    session_unavailable: '로그인 세션을 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.',
+    link_login_required: '먼저 사이:다 계정에 로그인한 뒤 카카오 계정을 연결해 주세요.',
+    invalid_state: '로그인 요청이 만료되었거나 확인되지 않았습니다. 다시 시도해 주세요.',
+    cancelled: '카카오 로그인을 취소했습니다.',
+    account_in_use: '이 카카오 계정은 다른 사이:다 계정에 연결되어 있습니다.',
+    email_exists: '이메일이 같은 기존 계정이 있습니다. 이메일로 로그인한 뒤 프로필에서 카카오 계정을 연결해 주세요. 자동 연결하지 않았습니다.',
+    migration_required: '카카오 계정 연결을 위한 DB 마이그레이션이 먼저 필요합니다.',
+    unavailable: '카카오 로그인을 완료하지 못했습니다. 설정을 확인한 뒤 다시 시도해 주세요.'
+  };
+  return messages[code] || '';
 }

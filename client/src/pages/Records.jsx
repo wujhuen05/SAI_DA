@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, asLocalInput, dateTime, json, messageOf } from '../api.js';
 import { useProjects } from '../session.js';
 import { Mascot, MascotNotice, PageHeading, PanelHeader, StepTrail, ErrorNotice } from '../ui.jsx';
 
 export default function RecordsPage() {
   const { currentProject } = useProjects();
+  return <ProjectRecords key={currentProject?.id} currentProject={currentProject} />;
+}
+
+function ProjectRecords({ currentProject }) {
   const fileSelection = useRef(0);
   const fileInput = useRef(null);
   const [storedRecords, setStoredRecords] = useState([]);
@@ -16,20 +21,26 @@ export default function RecordsPage() {
   const [busy, setBusy] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(null);
   const [comparisons, setComparisons] = useState([]);
   const [members, setMembers] = useState([]);
+  const [availability, setAvailability] = useState(null);
+  const [quote, setQuote] = useState(null);
+  const [externalConsent, setExternalConsent] = useState(false);
+  const endpoint = `/api/work/projects/${currentProject?.id}/record-analysis`;
   const [historyDiff, setHistoryDiff] = useState(null);
   async function load() {
     if (!currentProject) return;
     setLoading(true);
     setError('');
     try {
-      const [list, memberData, stored] = await Promise.all([
+      const [list, memberData, stored, status] = await Promise.all([
         api(`/api/work/projects/${currentProject.id}/analysis-drafts`),
         api(`/api/projects/${currentProject.id}/members`),
         api(`/api/work/projects/${currentProject.id}/records`),
+        api(endpoint),
       ]);
+      setAvailability(status);
       setDrafts(list.drafts);
       setMembers(memberData.members);
       setStoredRecords(stored.records);
@@ -48,42 +59,70 @@ export default function RecordsPage() {
   async function chooseFile(next) {
     const selection = ++fileSelection.current;
     setError('');
-    setNotice('');
+    setNotice(null);
     setFile(null);
     setText('');
+    setQuote(null);
+    setExternalConsent(false);
     if (!next) return;
-    if (!/\.(txt|md)$/i.test(next.name)) {
-      setError('TXT 또는 MD 파일을 선택해 주세요.');
+    if (!/\.(txt|md|csv)$/i.test(next.name)) {
+      setError('TXT·MD·CSV 파일을 선택해 주세요.');
       return;
     }
-    if (next.size > 2 * 1024 * 1024) {
-      setError('협업 기록은 파일당 2MB 이하여야 합니다.');
+    if (next.size > (availability?.maxSourceBytes ?? 96 * 1024)) {
+      setError('분석 파일은 UTF-8 96KiB 이하여야 합니다.');
       return;
     }
     try {
-      const content = await next.text();
+      const content = new TextDecoder('utf-8', { fatal: true }).decode(await next.arrayBuffer());
       if (selection !== fileSelection.current) return;
       setText(content);
       setFile(next);
     } catch (cause) {
-      if (selection === fileSelection.current) setError(messageOf(cause));
+      if (selection === fileSelection.current) {
+        setError(cause instanceof TypeError
+          ? '파일을 UTF-8로 저장한 뒤 다시 선택해 주세요.'
+          : messageOf(cause));
+      }
     }
   }
+  function showSuccess(title, text) {
+    setNotice((previous) => ({ title, text, revision: (previous?.revision ?? 0) + 1 }));
+  }
+
+  async function estimate() {
+    setBusy(true);
+    setError('');
+    setQuote(null);
+    setExternalConsent(false);
+    try {
+      setQuote(await api(`${endpoint}/estimate`, json('POST', { originalName: file.name, text })));
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function analyze(event) {
     event.preventDefault();
-    if (!file || !text.trim()) return;
+    if (!file || !text.trim() || !quote || !externalConsent || !availability?.available) return;
     setBusy(true);
     setAnalyzing(true);
-    setNotice('');
+    setNotice(null);
     setError('');
     try {
       const result = await api(
-        `/api/work/projects/${currentProject.id}/analysis-drafts`,
-        json('POST', { originalName: file.name, text }),
+        endpoint,
+        json('POST', { originalName: file.name, text, externalConsent, confirmation: quote.confirmation }),
       );
       setDraft(result.draft);
-      setNotice(result.notice);
+      showSuccess('기록 분석을 마쳤어요.', result.notice);
+      setAnalyzing(false);
       setFile(null);
+      setText('');
+      setQuote(null);
+      setExternalConsent(false);
       setHistoryDiff(null);
       if (fileInput.current) fileInput.current.value = '';
       await load();
@@ -103,6 +142,7 @@ export default function RecordsPage() {
       setDraft(loaded);
       setComparisons([]);
       setHistoryDiff(null);
+      setNotice(null);
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -119,7 +159,7 @@ export default function RecordsPage() {
         json('POST', {}),
       );
       setComparisons(result.reviews);
-      setNotice(result.notice);
+      setNotice({ text: result.notice });
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -143,7 +183,7 @@ export default function RecordsPage() {
     <main className="page">
       <PageHeading
         title="기록 분석"
-        subtitle="TXT/MD 내용을 브라우저에서 확인한 뒤 규칙 기반 Mock 분석을 요청합니다."
+        subtitle="회의와 대화 기록에서 업무 후보와 결정 사항을 찾아 근거와 함께 검토합니다."
       />
       <div className="stack">
         <StepTrail
@@ -154,11 +194,11 @@ export default function RecordsPage() {
         <section className="card panel">
           <PanelHeader
             title="협업 기록 추가"
-            description="TXT·MD 최대 2MB. 분석에는 텍스트 내용만 전달합니다."
+            description="UTF-8 TXT·MD·카카오톡 CSV 최대 96KiB. 업로드 전에 연락처 등 불필요한 개인정보를 미리보기에서 지워 주세요."
             icon={
               !draft && !analyzing ? <Mascot className="panel-mascot" mood="thinking-confused" /> : null
             }
-            action={<span className="tag">규칙 기반 Mock</span>}
+            action={<span className="tag">{availability?.available ? "OpenAI" : "OpenAI 비활성"}</span>}
           />
           <form className="mt-4 grid gap-3" onSubmit={analyze}>
             <div className="record-picker">
@@ -167,9 +207,9 @@ export default function RecordsPage() {
                 type="file"
                 ref={fileInput}
                 tabIndex={-1}
-                aria-label="TXT 또는 MD 파일"
+                aria-label="TXT·MD·CSV 파일"
                 disabled={busy}
-                accept=".txt,.md,text/plain,text/markdown"
+                accept=".txt,.md,.csv,text/plain,text/markdown,text/csv"
                 onChange={(event) => chooseFile(event.target.files?.[0])}
               />
               <button
@@ -192,11 +232,36 @@ export default function RecordsPage() {
                     className="textarea min-h-40 font-mono text-xs"
                     value={text}
                     disabled={busy}
-                    onChange={(event) => setText(event.target.value)}
+                    onChange={(event) => {
+                      setText(event.target.value);
+                      setQuote(null);
+                      setExternalConsent(false);
+                    }}
                   />
                 </label>
-                <button className="button w-fit" disabled={busy || !file || !text.trim()}>
-                  {busy ? '분석 중…' : 'Mock 분석 실행'}
+                <p className="text-xs text-stone-600">
+                  {(new TextEncoder().encode(text).length / 1024).toFixed(1)} / 96 KiB
+                </p>
+                <button type="button" className="button secondary w-fit" disabled={busy || !text.trim()} onClick={estimate}>
+                  예상 요청 횟수와 비용 확인
+                </button>
+                {quote && (
+                  <div className="grid gap-2">
+                    <p className="notice">
+                      {quote.requests}회 요청 · 보수적으로 추산한 API 비용 US$ {quote.estimatedUsd.toFixed(3)}.
+                      실제 청구액은 토큰 사용량과 적용 요금에 따라 달라집니다.
+                    </p>
+                    <label className="flex items-start gap-2 text-sm">
+                      <input type="checkbox" checked={externalConsent}
+                        disabled={busy || !availability?.available}
+                        onChange={(event) => setExternalConsent(event.target.checked)} />
+                      예상 비용을 확인했으며 분석을 위해 위 원문을 OpenAI에 전송하는 데 동의합니다.
+                    </label>
+                  </div>
+                )}
+                {availability?.message && <p className="text-sm text-stone-600">{availability.message}</p>}
+                <button className="button w-fit" disabled={busy || !quote || !externalConsent || !availability?.available}>
+                  {analyzing ? '분석 중…' : 'OpenAI로 분석'}
                 </button>
               </>
             )}
@@ -205,18 +270,22 @@ export default function RecordsPage() {
         {error && <ErrorNotice withMascot>{error}</ErrorNotice>}
         {analyzing ? (
           <MascotNotice mood="thinking-confused">기록을 분석하고 있어요.</MascotNotice>
-        ) : (
-          notice && (
-            <p className="notice" role="status">
-              {notice}
-            </p>
-          )
-        )}
+        ) : notice?.title ? (
+          <MascotNotice key={notice.revision} mood="good">
+            <strong>{notice.title}</strong>
+            {notice.text && <p>{notice.text}</p>}
+          </MascotNotice>
+        ) : notice?.text ? (
+          <p className="notice" role="status">
+            {notice.text}
+          </p>
+        ) : null}
         {draft && (
           <DraftReview
             key={draft.id}
             draft={draft}
             setDraft={updateDraft}
+            onApproved={showSuccess}
             members={members}
             comparisons={comparisons}
             setComparisons={setComparisons}
@@ -240,13 +309,14 @@ export default function RecordsPage() {
             {loading ? (
               <p className="mt-4 text-sm text-stone-500">불러오는 중…</p>
             ) : drafts.length ? (
-              <div className="list">
+              <div className="list record-archive">
                 {drafts.map((item) => (
                   <button
                     key={item.id}
                     disabled={busy}
                     onClick={() => openDraft(item.id)}
-                    className={`project-choice w-full ${draft?.id === item.id ? 'selected' : ''}`}
+                    aria-pressed={draft?.id === item.id}
+                    className={`project-choice record-entry ${draft?.id === item.id ? 'selected' : ''}`}
                   >
                     <span className="project-mark">기</span>
                     <span className="text-left">
@@ -287,6 +357,7 @@ export default function RecordsPage() {
 function DraftReview({
   draft,
   setDraft,
+  onApproved,
   members,
   comparisons,
   setComparisons,
@@ -296,30 +367,34 @@ function DraftReview({
   busy,
   canApprove,
 }) {
-  const [approvalNotice, setApprovalNotice] = useState('');
   return (
     <section className="card panel">
       <PanelHeader
         title={draft.original_name}
-        icon={
-          !busy && !approvalNotice ? <Mascot className="panel-mascot" mood="thinking-confused" /> : null
-        }
-        description={`${draft.mode_label} · ${draft.source_kind === 'kakao' ? '카카오톡 대화' : '회의록'} · 중복 메시지 ${draft.duplicate_message_count}개 제외`}
+        description={`${draft.mode_label} · ${draft.source_kind === 'kakao' ? '카카오톡 대화' : '회의록'}${draft.duplicate_message_count ? ` · 중복 메시지 ${draft.duplicate_message_count}개 제외` : ''}`}
         action={
           <div className="flex flex-wrap gap-2">
             <button className="button secondary small" onClick={loadDiff}>
               이전 기록과 비교
             </button>
-            <button className="button small" disabled={busy} onClick={compareTasks}>
-              업무 후보 비교
-            </button>
           </div>
         }
       />
-      {approvalNotice && (
-        <div className="mt-4">
-          <MascotNotice mood="good">{approvalNotice}</MascotNotice>
-        </div>
+      {draft.mode === 'openai' && (
+        <section className="mt-4 grid gap-2">
+          <h3 className="card-title">회의 요약</h3>
+          <p className="whitespace-pre-wrap">{draft.summary || '요약할 회의 내용이 없습니다.'}</p>
+          <div className="flex flex-wrap gap-2">
+            <span className="tag">업무 {draft.items.filter((item) => item.category === 'task').length}</span>
+            <span className="tag">결정 {draft.items.filter((item) => item.category === 'decision').length}</span>
+            <span className="tag amber">확인 필요 {draft.items.filter((item) =>
+              item.category === 'verification' || item.category === 'unresolved' || item.uncertainty
+              || (item.category === 'task' && (item.analysis_metadata?.agreement !== 'confirmed' || !item.due_at
+                || !item.analysis_metadata?.matches?.length || item.analysis_metadata.matches.some((match) => match.status !== 'exact'))),
+            ).length}</span>
+          </div>
+          <Evidence evidence={draft.summary_evidence} />
+        </section>
       )}
       {historyDiff && (
         <section className="mt-4 grid gap-2">
@@ -343,7 +418,7 @@ function DraftReview({
         </section>
       )}
       <div className="mt-5 grid gap-4">
-        {draft.items.map((item) => (
+        {[...draft.items.filter((item) => item.category === 'task'), ...draft.items.filter((item) => item.category !== 'task')].map((item) => (
           <AnalysisItem
             key={item.id}
             item={item}
@@ -351,17 +426,21 @@ function DraftReview({
             members={members}
             canApprove={canApprove}
             onSaved={(next, approved) => {
-              if (approved) setApprovalNotice('항목을 승인했습니다.');
+              if (approved) onApproved('항목을 승인했습니다.');
               return setDraft(next);
             }}
           />
         ))}
       </div>
+      {draft.items.some((item) => item.category === 'task') && (
+        <button className="button small mt-5" disabled={busy} onClick={compareTasks}>
+          기존 업무와 비교하고 반영
+        </button>
+      )}
       {comparisons.length > 0 && (
         <div className="mt-6 border-t border-stone-200 pt-5">
           <p className="notice mb-4">
-            STEP 5 규칙 기반 업무 비교입니다. 신규 생성·기존 업무 수정은 선택 후 관리자 승인이 있어야
-            반영됩니다.
+            비교할 업무를 펼쳐 신규 생성 또는 기존 업무 수정을 선택하세요. 프로젝트 관리자가 승인하면 반영됩니다.
           </p>
           <div className="grid gap-4">
             {comparisons.map((reviewItem) => (
@@ -372,7 +451,7 @@ function DraftReview({
                 members={members}
                 canApprove={canApprove}
                 onApplied={async (action) => {
-                  if (action !== 'ignore') setApprovalNotice('승인한 업무 변경을 반영했습니다.');
+                  if (action !== 'ignore') onApproved('승인한 업무 변경을 반영했습니다.');
 
                   const { draft: refreshed } = await api(`/api/work/analysis-drafts/${draft.id}`);
                   setDraft(refreshed);
@@ -390,6 +469,37 @@ function DraftReview({
     </section>
   );
 }
+function Evidence({ evidence, title = '원문 근거' }) {
+  if (!evidence?.length) return null;
+  return (
+    <details className="rounded-lg bg-stone-50 p-3 text-sm">
+      <summary className="cursor-pointer font-semibold">{title}</summary>
+      {evidence.map((ref, index) => (
+        <blockquote key={index} className="mt-2 border-l-2 border-green-500 pl-3 whitespace-pre-wrap">
+          <small className="block text-stone-600">
+            {[ref.lineNumber && `줄 ${ref.lineNumber}`, ref.speaker, ref.occurredAt && dateTime(ref.occurredAt)].filter(Boolean).join(' · ')}
+          </small>
+          {ref.excerpt}
+        </blockquote>
+      ))}
+    </details>
+  );
+}
+
+function hasDateOnly(item) {
+  return item.analysis_metadata?.datePrecision === 'date' && item.due_at
+    && Date.parse(item.due_at) === Date.parse(item.analysis_metadata.resolvedAt);
+}
+
+function analysisDate(item) {
+  if (!item.due_at) return '마감일 확인 필요';
+  if (hasDateOnly(item)) {
+    return new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'medium' }).format(new Date(item.due_at))
+      + ' · 시각 확인 필요';
+  }
+  return dateTime(item.due_at);
+}
+
 function AnalysisItem({ item, draftId, members, canApprove, onSaved }) {
   const [values, setValues] = useState({
     title: item.title || '',
@@ -397,12 +507,13 @@ function AnalysisItem({ item, draftId, members, canApprove, onSaved }) {
     requirements: item.requirements || '',
     notes: item.notes || '',
     nextStep: item.next_step || '',
-    dueAt: asLocalInput(item.due_at),
+    dueAt: hasDateOnly(item) ? '' : asLocalInput(item.due_at),
     assigneeId: item.assignee_id || '',
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const terminal = item.status !== 'proposed';
+  const metadata = item.analysis_metadata;
   const update = (key) => (event) => setValues((prev) => ({ ...prev, [key]: event.target.value }));
   const endpoint = `/api/work/analysis-drafts/${draftId}/items/${item.id}`;
 
@@ -424,7 +535,7 @@ function AnalysisItem({ item, draftId, members, canApprove, onSaved }) {
       endpoint,
       json('PATCH', {
         ...values,
-        dueAt: values.dueAt ? new Date(values.dueAt).toISOString() : null,
+        dueAt: values.dueAt ? new Date(values.dueAt).toISOString() : hasDateOnly(item) ? undefined : null,
         assigneeId: values.assigneeId || null,
       }),
     );
@@ -433,8 +544,8 @@ function AnalysisItem({ item, draftId, members, canApprove, onSaved }) {
     submit(`${endpoint}/review`, json('POST', { decision }), decision === 'approve');
   }
   return (
-    <details className="review-item">
-      <summary className="task-summary">
+    <article className="review-item">
+      <header className="flex flex-wrap items-center gap-2">
         <strong>{item.title}</strong>
         <span className="tag">
           {{
@@ -444,152 +555,168 @@ function AnalysisItem({ item, draftId, members, canApprove, onSaved }) {
             unresolved: '미결정',
             task: '업무 후보',
             next_step: '다음 단계',
+            schedule: '일정',
+            verification: '확인 필요',
           }[item.category] || item.category}
         </span>
         <span className={`tag ${terminal ? (item.status === 'approved' ? 'green' : 'amber') : ''}`}>
           {item.status === 'proposed' ? '검토 대기' : item.status === 'approved' ? '승인됨' : '거절됨'}
         </span>
         {item.confidence === 'low' && <span className="tag amber">불확실</span>}
-      </summary>
-      <form className="mt-4 grid gap-3" onSubmit={save}>
-        <div className="form-grid">
-          <label className="field">
-            항목 제목
-            <input
-              className="input"
-              value={values.title}
-              onChange={update('title')}
-              disabled={terminal}
-            />
-          </label>
-          <label className="field">
-            담당자
-            <select
-              className="select"
-              value={values.assigneeId}
-              onChange={update('assigneeId')}
-              disabled={terminal}
-            >
-              <option value="">확인 필요 / 미지정</option>
-              {members.map((member) => (
-                <option key={member.id} value={member.id}>
-                  {member.displayName}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field full">
-            내용
-            <textarea
-              className="textarea"
-              value={values.details}
-              onChange={update('details')}
-              disabled={terminal}
-            />
-          </label>
-          <label className="field full">
-            수행 조건
-            <textarea
-              className="textarea min-h-20"
-              value={values.requirements}
-              onChange={update('requirements')}
-              disabled={terminal}
-            />
-          </label>
-          <label className="field full">
-            참고사항
-            <textarea
-              className="textarea"
-              value={values.notes}
-              onChange={update('notes')}
-              maxLength={3000}
-              disabled={terminal}
-            />
-          </label>
-          <label className="field full">
-            다음 단계
-            <textarea
-              className="textarea"
-              value={values.nextStep}
-              onChange={update('nextStep')}
-              maxLength={1000}
-              disabled={terminal}
-            />
-          </label>
-          <label className="field">
-            마감일
-            <input
-              className="input"
-              type="datetime-local"
-              value={values.dueAt}
-              onChange={update('dueAt')}
-              disabled={terminal}
-            />
-          </label>
+      </header>
+      {item.category === 'task' && (
+        <p className="mt-2 text-sm">
+          담당 후보 {metadata?.assigneeNames?.join(', ') || item.assignee_name || '확인 필요'}
+          {metadata?.headcount && ` · ${metadata.headcount}명`}
+          {' · '}{metadata?.agreement === 'confirmed' ? '담당 합의 확인' : '담당 검토 필요'}
+          {' · '}{analysisDate(item)}
+        </p>
+      )}
+      {metadata?.matches?.length > 0 && (
+        <p className="mt-1 text-xs text-stone-600">
+          {metadata.matches.map(({ name, status }) => `${name} · ${{ exact: '같은 이름의 구성원 1명', ambiguous: '동명이인 확인 필요', unmatched: '구성원 확인 필요' }[status]}`).join(' / ')}
+        </p>
+      )}
+      {metadata?.dateExpression && (
+        <p className="mt-1 text-sm">원문 날짜 표현 · {metadata.dateExpression}
+          {item.category === 'schedule' && item.due_at && ` · ${analysisDate(item)}`}
+        </p>
+      )}
+      {item.category !== 'task' && item.details && <p className="mt-2 text-sm">{item.details}</p>}
+      {item.uncertainty && <p className="mt-2 text-sm text-stone-600">{item.uncertainty}</p>}
+      <div className="mt-2 grid gap-2">
+        <Evidence evidence={item.evidence} />
+        <Evidence evidence={metadata?.dateBasis && [metadata.dateBasis]} title="날짜 해석 기준" />
+      </div>
+      {item.resulting_task_id && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Link className="button secondary small" to={`/app/tasks?task=${item.resulting_task_id}`}>반영한 업무 열기</Link>
+          <Link className="button secondary small" to="/app/roadmap">로드맵에서 업무 연결</Link>
         </div>
-        {item.uncertainty && <p className="notice warning">불확실 정보 · {item.uncertainty}</p>}
-        {item.evidence?.length > 0 && (
-          <div className="rounded-lg bg-stone-50 p-3">
-            <strong className="text-xs">원문 근거</strong>
-            {item.evidence.map((evidence, index) => (
-              <blockquote
-                key={index}
-                className="mt-2 border-l-2 border-green-500 pl-3 text-sm leading-6 text-stone-700"
+      )}
+      <details className="mt-2">
+        <summary className="cursor-pointer text-sm">상세 내용 및 검토</summary>
+        <form className="mt-4 grid gap-3" onSubmit={save}>
+          <div className="form-grid">
+            <label className="field">
+              항목 제목
+              <input
+                className="input"
+                value={values.title}
+                onChange={update('title')}
+                disabled={terminal}
+              />
+            </label>
+            <label className="field">
+              담당자
+              <select
+                className="select"
+                value={values.assigneeId}
+                onChange={update('assigneeId')}
+                disabled={terminal}
               >
-                {evidence.excerpt}
-                <small className="ml-2 text-stone-400">줄 {evidence.lineNumber}</small>
-              </blockquote>
-            ))}
+                <option value="">확인 필요 / 미지정</option>
+                {members.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.displayName}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field full">
+              내용
+              <textarea
+                className="textarea"
+                value={values.details}
+                onChange={update('details')}
+                disabled={terminal}
+              />
+            </label>
+            <label className="field full">
+              수행 조건
+              <textarea
+                className="textarea min-h-20"
+                value={values.requirements}
+                onChange={update('requirements')}
+                disabled={terminal}
+              />
+            </label>
+            <label className="field full">
+              참고사항
+              <textarea
+                className="textarea"
+                value={values.notes}
+                onChange={update('notes')}
+                maxLength={3000}
+                disabled={terminal}
+              />
+            </label>
+            <label className="field full">
+              다음 단계
+              <textarea
+                className="textarea"
+                value={values.nextStep}
+                onChange={update('nextStep')}
+                maxLength={1000}
+                disabled={terminal}
+              />
+            </label>
+            <label className="field">
+              마감일
+              <input
+                className="input"
+                type="datetime-local"
+                value={values.dueAt}
+                onChange={update('dueAt')}
+                disabled={terminal}
+              />
+            </label>
           </div>
-        )}
-        <ErrorNotice>{error}</ErrorNotice>
-        {!terminal && (
-          <div className="flex flex-wrap gap-2">
-            <button className="button secondary small" disabled={busy}>
-              수정 저장
-            </button>
-            {canApprove && item.category !== 'task' && (
-              <>
-                <button
-                  type="button"
-                  className="button small"
-                  disabled={busy}
-                  onClick={() => review('approve')}
-                >
-                  승인
-                </button>
-                <button
-                  type="button"
-                  className="button secondary small"
-                  disabled={busy}
-                  onClick={() => review('reject')}
-                >
-                  거절
-                </button>
-              </>
-            )}
-          </div>
-        )}
-      </form>
-    </details>
+          <ErrorNotice>{error}</ErrorNotice>
+          {!terminal && (
+            <div className="flex flex-wrap gap-2">
+              <button className="button secondary small" disabled={busy}>
+                수정 저장
+              </button>
+              {canApprove && item.category !== 'task' && (
+                <>
+                  <button
+                    type="button"
+                    className="button small"
+                    disabled={busy}
+                    onClick={() => review('approve')}
+                  >
+                    승인
+                  </button>
+                  <button
+                    type="button"
+                    className="button secondary small"
+                    disabled={busy}
+                    onClick={() => review('reject')}
+                  >
+                    거절
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </form>
+      </details>
+    </article>
   );
 }
 function ComparisonCard({ reviewItem, draftId, members, onApplied, canApprove }) {
   const item = reviewItem.item || {};
   const candidates = reviewItem.comparison?.candidates || reviewItem.candidate_matches || [];
-  const [action, setAction] = useState(
-    candidates.some((candidate) => candidate.possibleDuplicate) ? 'update' : 'create',
-  );
-  const [targetTaskId, setTargetTaskId] = useState(
-    candidates.find((candidate) => candidate.possibleDuplicate)?.taskId || '',
-  );
-  const [fields, setFields] = useState(['description', 'requirements']);
+  const [action, setAction] = useState('');
+  const [targetTaskId, setTargetTaskId] = useState('');
+  const [fields, setFields] = useState([]);
   const [approval, setApproval] = useState({
     title: item.title === '새 업무 후보' ? '' : item.title,
     description: item.details || '',
     requirements: item.requirements || '',
     assigneeId: item.assignee_id || '',
-    dueAt: asLocalInput(item.due_at),
+    dueAt: hasDateOnly(item) ? '' : asLocalInput(item.due_at),
   });
   const change = (key) => (event) =>
     setApproval((previous) => ({ ...previous, [key]: event.target.value }));
@@ -652,8 +779,9 @@ function ComparisonCard({ reviewItem, draftId, members, onApplied, canApprove })
       </article>
     );
   return (
-    <article className="rounded-xl border border-stone-200 p-4">
-      <div className="row items-start">
+    <details className="rounded-xl border border-stone-200 p-4">
+      <summary className="cursor-pointer text-sm font-semibold">{item.title} · 반영 선택</summary>
+      <div className="row items-start mt-3">
         <div>
           <span className="tag amber">
             {reviewItem.comparison_type === 'new_candidate' ? '신규 업무 후보' : '중복 가능성 검토'}
@@ -661,7 +789,7 @@ function ComparisonCard({ reviewItem, draftId, members, onApplied, canApprove })
           <h3 className="mt-2 mb-1 text-sm font-semibold">{item.title}</h3>
           <p className="m-0 text-xs text-stone-500">
             {item.details || '설명 없음'} · 담당 {item.assignee_name || '미확정'} ·{' '}
-            {item.due_at ? dateTime(item.due_at) : '마감일 미정'}
+            {analysisDate(item)}
           </p>
         </div>
         {reviewItem.comparison?.uncertain && <span className="tag amber">판단 불확실</span>}
@@ -708,7 +836,7 @@ function ComparisonCard({ reviewItem, draftId, members, onApplied, canApprove })
               </button>
             ))}
           </div>
-          {action !== 'ignore' && (
+          {(action === 'create' || action === 'update') && (
             <div className="form-grid">
               <label className="field">
                 반영할 업무명
@@ -736,7 +864,7 @@ function ComparisonCard({ reviewItem, draftId, members, onApplied, canApprove })
                   <option value="">미지정</option>
                   {members.map((member) => (
                     <option key={member.id} value={member.id}>
-                      {member.displayName}
+                      {member.displayName}{members.filter((candidate) => candidate.displayName === member.displayName).length > 1 ? ` (${member.email})` : ''}
                     </option>
                   ))}
                 </select>
@@ -819,12 +947,12 @@ function ComparisonCard({ reviewItem, draftId, members, onApplied, canApprove })
           {error && <ErrorNotice>{error}</ErrorNotice>}
           <button
             className="button w-fit"
-            disabled={busy || (action === 'update' && (!targetTaskId || !fields.length))}
+            disabled={busy || !action || (action === 'update' && (!targetTaskId || !fields.length))}
           >
             {busy ? '반영 중…' : '선택한 변경 승인'}
           </button>
         </form>
       )}
-    </article>
+    </details>
   );
 }

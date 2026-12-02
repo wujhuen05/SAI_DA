@@ -4,12 +4,17 @@ const path = require('node:path');
 const { requirePool } = require('../db/pool');
 const { requireAuthSetup, requireAuth, projectIdParam, handleDatabaseError } = require('../middleware/auth');
 const { storageConfig, createUploadUrl, objectInfo, downloadObject, signedDownloadUrl, deleteObject } = require('../storage');
+const { parseKakaoCsv, KakaoCsvError } = require('../analysis/kakao-csv');
+const { AnalysisError, createRecordAnalysis, prepareAnalysis, maxSourceBytes, matchAssignees } = require('../analysis/llm');
 const { mockAnalyze } = require('../analysis/mock');
 const { compareTaskCandidate, textSimilarity } = require('../analysis/compare');
 
 const router = Router();
+const recordAnalysis = createRecordAnalysis();
+const activeRecordAnalyses = new Set();
 router.use(requireAuthSetup, requireAuth);
 const recordExt = new Set(['.txt', '.md']);
+const analysisRecordExt = new Set([...recordExt, '.csv']);
 const deliverableExt = new Set(['.pdf', '.pptx', '.docx']);
 const deliverableTypes = new Set(['application/pdf','application/vnd.openxmlformats-officedocument.presentationml.presentation','application/vnd.openxmlformats-officedocument.wordprocessingml.document']);
 const sha = (buffer) => createHash('sha256').update(buffer).digest('hex');
@@ -27,11 +32,12 @@ async function access(projectId, userId) {
 }
 async function analysisDraftDetail(draftId, projectId) {
   const pool=requirePool();
-  const draft=await pool.query(`SELECT d.id,d.project_id,d.created_by,d.original_name,d.source_kind,d.content_sha256,d.duplicate_message_count,d.mode,d.mode_label,d.status,d.created_at,u.display_name AS creator_name
+  const draft=await pool.query(`SELECT d.id,d.project_id,d.created_by,d.original_name,d.source_kind,d.content_sha256,d.duplicate_message_count,d.mode,d.mode_label,d.summary,d.summary_evidence,d.status,d.created_at,u.display_name AS creator_name
     FROM record_analysis_drafts d JOIN users u ON u.id=d.created_by WHERE d.id=$1 AND d.project_id=$2`,[draftId,projectId]);
   if(!draft.rowCount)return null;
   const items=await pool.query(`SELECT i.*, assignee.display_name AS assignee_display_name, reviewer.display_name AS reviewer_name,
-      (SELECT json_agg(json_build_object('lineNumber',e.line_number,'excerpt',e.excerpt) ORDER BY e.id) FROM record_analysis_evidence e WHERE e.item_id=i.id) AS evidence
+      (SELECT json_agg(jsonb_build_object('lineNumber',e.line_number,'excerpt',e.excerpt)
+        || jsonb_strip_nulls(jsonb_build_object('speaker',e.speaker,'occurredAt',e.occurred_at)) ORDER BY e.id) FROM record_analysis_evidence e WHERE e.item_id=i.id) AS evidence
     FROM record_analysis_items i LEFT JOIN users assignee ON assignee.id=i.assignee_id LEFT JOIN users reviewer ON reviewer.id=i.reviewed_by
     WHERE i.draft_id=$1 AND i.project_id=$2 ORDER BY i.created_at,i.id`,[draftId,projectId]);
   return {...draft.rows[0],items:items.rows};
@@ -41,11 +47,11 @@ async function taskAccess(taskId, userId) {
   return result.rows[0] || null;
 }
 function parseKakao(text) {
-  const lines = text.split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
   const parsed = [];
   let currentDay = null;
   for (const [lineIndex,line] of lines.entries()) {
-    const dayMatch=line.match(/^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일/);
+    const dayMatch=line.match(/^(?:-+\s*)?(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일/);
     if(dayMatch&&!line.includes(':')){currentDay=[dayMatch[1],dayMatch[2],dayMatch[3]];continue;}
     let speaker, stamp, content;
     let m=line.match(/^\[(\d{4})[.\-/년 ]+\s*(\d{1,2})[.\-/월 ]+\s*(\d{1,2})일?\s+((?:오전|오후)\s*)?(\d{1,2}):(\d{2})\]\s*([^:]+?)\s*:\s*(.*)$/);
@@ -57,19 +63,26 @@ function parseKakao(text) {
         m=line.match(/^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일\s*((?:오전|오후)\s*)?(\d{1,2}):(\d{2}),\s*([^:]+?)\s*:\s*(.*)$/);
         if(!m){
           const short=line.match(/^\[((?:오전|오후)\s*)?(\d{1,2}):(\d{2})\]\s*([^:]+?)\s*:\s*(.*)$/);
-          if(!short||!currentDay)continue;
+          if(!short||!currentDay){
+            const previous = parsed.at(-1);
+            if (previous && !short && line.trim()) previous.content += '\n' + line.trim();
+            continue;
+          }
           speaker=short[4];stamp=[...currentDay,short[1],short[2],short[3]];content=short[5];
         } else {speaker=m[7];stamp=[m[1],m[2],m[3],m[4],m[5],m[6]];content=m[8];}
       }
     }
     const [year,month,day,ampm,hour,minute]=stamp;let h=Number(hour);if(ampm?.includes('오후')&&h<12)h+=12;if(ampm?.includes('오전')&&h===12)h=0;
-    const date=new Date(Date.UTC(Number(year),Number(month)-1,Number(day),h-9,Number(minute)));
-    if(content.trim())parsed.push({speaker:speaker.trim(),occurredAt:Number.isNaN(date.getTime())?null:date.toISOString(),content:content.trim(),lineNumber:lineIndex+1});
+    const date = new Date(Date.UTC(+year, month - 1, +day, h, +minute));
+    const validDate = +year >= 100 && date.getUTCMonth() === month - 1 && date.getUTCDate() === +day
+      && h <= 23 && +minute <= 59 && (!ampm || (+hour >= 1 && +hour <= 12));
+    if(content.trim())parsed.push({speaker:speaker.trim(),occurredAt:validDate ? new Date(date.getTime() - 9 * 3600000).toISOString() : null,content:content.trim(),lineNumber:lineIndex+1});
   }
   return parsed;
 }
 
 function parseRecordMessages(text, extension) {
+  if (extension === '.csv') return parseKakaoCsv(text);
   const kakao = parseKakao(text);
   if (kakao.length) return kakao;
   return text.split(/\r?\n/).map((content, index) => ({ content: content.trim(), lineNumber: index + 1, speaker: null, occurredAt: null })).filter((item) => item.content);
@@ -213,9 +226,123 @@ router.get('/projects/:projectId/analysis-drafts',projectIdParam,async(req,res)=
     res.json({drafts:result.rows});
   }catch(e){handleDatabaseError(e,res);}
 });
+function analysisInput(body) {
+  const { originalName, text } = body || {};
+  const ext = typeof originalName === 'string' ? path.extname(originalName).toLowerCase() : '';
+  if (!analysisRecordExt.has(ext) || !safeName(originalName) || originalName.includes('\0')
+    || typeof text !== 'string' || !text.trim() || text.includes('\0')) {
+    throw new AnalysisError(400, 'INVALID_ANALYSIS_INPUT', '비어 있지 않은 UTF-8 TXT·MD·CSV 파일을 선택해 주세요.');
+  }
+  if (Buffer.byteLength(text) > maxSourceBytes) {
+    throw new AnalysisError(400, 'RECORD_ANALYSIS_LIMIT', '분석 원문은 UTF-8 96KiB 이하여야 합니다.');
+  }
+
+  const parsed = parseRecordMessages(text, ext);
+  const sourceKind = ext === '.csv' || parsed.some((message) => message.speaker) ? 'kakao' : 'meeting';
+  const messages = sourceKind === 'meeting' ? parsed.map((message) => {
+    const speaker = /^([\p{L}][\p{L}\p{N} _.-]{0,39}):\s+\S/u.exec(message.content)?.[1].trim();
+    return speaker ? { ...message, speaker } : message;
+  }) : parsed;
+  return { originalName: safeName(originalName), digest: sha(Buffer.from(text)), sourceKind, messages };
+}
+
+function recordAnalysisError(error, res) {
+  if (error instanceof AnalysisError) return res.status(error.status).json({ error: error.code, message: error.message });
+  if (error instanceof KakaoCsvError) return res.status(400).json({ error: 'INVALID_KAKAO_CSV', message: error.message });
+  return handleDatabaseError(error, res);
+}
+
+router.get('/projects/:projectId/record-analysis', projectIdParam, async (req, res) => {
+  try {
+    if (!await access(req.params.projectId, req.session.userId)) return res.status(404).json({ error: 'PROJECT_NOT_FOUND' });
+    const unavailable = recordAnalysis.availability();
+    res.json({ available: !unavailable, message: unavailable?.message, maxSourceBytes });
+  } catch (error) { recordAnalysisError(error, res); }
+});
+
+router.post('/projects/:projectId/record-analysis/estimate', projectIdParam, async (req, res) => {
+  try {
+    if (!await access(req.params.projectId, req.session.userId)) return res.status(404).json({ error: 'PROJECT_NOT_FOUND' });
+    const input = analysisInput(req.body);
+    const { quote } = prepareAnalysis(input.messages);
+    res.json(quote);
+  } catch (error) { recordAnalysisError(error, res); }
+});
+
+router.post('/projects/:projectId/record-analysis', projectIdParam, async (req, res) => {
+  const { projectId } = req.params;
+  const { userId } = req.session;
+  let activeKey;
+  try {
+    if (!await access(projectId, userId)) return res.status(404).json({ error: 'PROJECT_NOT_FOUND' });
+    const unavailable = recordAnalysis.availability();
+    if (unavailable) throw unavailable;
+    const input = analysisInput(req.body);
+    const plan = prepareAnalysis(input.messages);
+    const key = `${projectId}:${input.digest}`;
+    if (activeRecordAnalyses.has(key)) throw new AnalysisError(409, 'ANALYSIS_IN_PROGRESS', '같은 기록을 분석하고 있습니다.');
+    activeRecordAnalyses.add(key);
+    activeKey = key;
+    const pool = requirePool();
+    const prior = await pool.query(
+      "SELECT id, summary FROM record_analysis_drafts WHERE project_id=$1 AND content_sha256=$2 AND mode='openai'",
+      [projectId, input.digest],
+    );
+    if (prior.rowCount) {
+      return res.status(409).json({ error: 'DUPLICATE_ANALYSIS_FILE', message: '같은 기록의 OpenAI 분석 결과가 이미 있습니다.', existingRecord: prior.rows[0].id });
+    }
+    const result = await recordAnalysis.analyze(plan, req.body);
+    const db = await pool.connect();
+    let draftId;
+    try {
+      await db.query('BEGIN');
+      const membership = await db.query('SELECT role FROM project_members WHERE project_id=$1 AND user_id=$2 FOR KEY SHARE', [projectId, userId]);
+      if (!membership.rowCount) throw new AnalysisError(404, 'PROJECT_NOT_FOUND', '프로젝트를 찾을 수 없습니다.');
+      const members = await db.query(
+        'SELECT u.display_name FROM project_members pm JOIN users u ON u.id=pm.user_id WHERE pm.project_id=$1', [projectId],
+      );
+      const draft = await db.query(
+        `INSERT INTO record_analysis_drafts(project_id,created_by,original_name,source_kind,content_sha256,mode,mode_label,status,summary,summary_evidence)
+         VALUES($1,$2,$3,$4,$5,'openai','OpenAI · 검토 초안',$6,$7,$8::jsonb) RETURNING id`,
+        [projectId, userId, input.originalName, input.sourceKind, input.digest, result.items.length ? 'reviewing' : 'reviewed', result.summary, JSON.stringify(result.summaryEvidence)],
+      );
+      draftId = draft.rows[0].id;
+      await db.query(
+        `INSERT INTO record_analysis_source_messages(draft_id,project_id,fingerprint,line_number)
+         SELECT $1,$2,fingerprint,line_number FROM unnest($3::text[],$4::int[]) AS source(fingerprint,line_number)
+         ON CONFLICT (project_id,fingerprint) DO NOTHING`,
+        [draftId, projectId, input.messages.map(messageFingerprint), input.messages.map((message) => message.lineNumber)],
+      );
+      for (const item of result.items) {
+        const { agreement, assigneeNames, headcount, dateExpression, dateBasis, datePrecision } = item;
+        const metadata = { agreement, assigneeNames, headcount, dateExpression, dateBasis, datePrecision, resolvedAt: item.dueAt,
+          matches: matchAssignees(assigneeNames, members.rows) };
+        const saved = await db.query(
+          `INSERT INTO record_analysis_items(draft_id,project_id,category,title,details,assignee_name,due_at,requirements,confidence,uncertainty,analysis_metadata)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb) RETURNING id`,
+          [draftId, projectId, item.category, item.title, item.details, assigneeNames[0] || null, item.dueAt, item.requirements, item.confidence, item.uncertainty, JSON.stringify(metadata)],
+        );
+        for (const ref of item.evidence) {
+          await db.query(
+            'INSERT INTO record_analysis_evidence(item_id,line_number,excerpt,speaker,occurred_at) VALUES($1,$2,$3,$4,$5)',
+            [saved.rows[0].id, ref.lineNumber, ref.excerpt, ref.speaker, ref.occurredAt],
+          );
+        }
+      }
+      await db.query('COMMIT');
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    } finally { db.release(); }
+    const draft = await analysisDraftDetail(draftId, projectId);
+    res.status(201).json({ draft, notice: '업무에 반영하기 전에 담당자와 마감일을 검토해 주세요.' });
+  } catch (error) { recordAnalysisError(error, res); }
+  finally { if (activeKey) activeRecordAnalyses.delete(activeKey); }
+});
+
 router.post('/projects/:projectId/analysis-drafts',projectIdParam,async(req,res)=>{
   const {originalName,text}=req.body||{};const ext=path.extname(String(originalName||'')).toLowerCase();
-  if(!recordExt.has(ext)||typeof text!=='string'||!text.trim()||Buffer.byteLength(text,'utf8')>MAX_RECORD_BYTES)return res.status(400).json({error:'INVALID_ANALYSIS_INPUT',message:'TXT/MD 텍스트는 비어 있지 않아야 하며 2MB 이하여야 합니다.'});
+  if(!analysisRecordExt.has(ext)||typeof text!=='string'||!text.trim()||Buffer.byteLength(text,'utf8')>MAX_RECORD_BYTES)return res.status(400).json({error:'INVALID_ANALYSIS_INPUT',message:'TXT·MD·CSV 파일은 비어 있지 않아야 하며 2MB 이하여야 합니다.'});
   try{
     if(!await access(req.params.projectId,req.session.userId))return res.status(404).json({error:'PROJECT_NOT_FOUND'});
     const digest=sha(Buffer.from(text,'utf8'));
@@ -256,6 +383,7 @@ router.post('/projects/:projectId/analysis-drafts',projectIdParam,async(req,res)
     const draft=await analysisDraftDetail(draftId,req.params.projectId);
     res.status(201).json({draft,notice:`Mock 분석 결과입니다. 원문 파일은 저장하지 않았고 외부 AI API도 호출하지 않았습니다.${duplicateMessageCount?` 이전 기록과 겹치는 메시지 ${duplicateMessageCount}개를 제외했습니다.`:''}`});
   }catch(e){
+    if(e instanceof KakaoCsvError)return res.status(400).json({error:'INVALID_KAKAO_CSV',message:e.message});
     if(e.code==='23505'&&String(e.constraint||'').includes('record_analysis_source_messages_project_id_fingerprint_key'))return res.status(409).json({error:'DUPLICATE_ANALYSIS_MESSAGES',message:'동일한 프로젝트 기록이 동시에 처리되었습니다. 기존 분석 초안을 확인해 주세요.'});
     handleDatabaseError(e,res);
   }
@@ -274,7 +402,8 @@ router.patch('/analysis-drafts/:draftId/items/:itemId',async(req,res)=>{
     const dueAt=b.dueAt===undefined?item.due_at:(b.dueAt?new Date(b.dueAt):null);if(dueAt&&Number.isNaN(dueAt.getTime()))return res.status(400).json({error:'INVALID_DUE_DATE'});
     let assigneeId=b.assigneeId===undefined?item.assignee_id:(b.assigneeId||null);let assigneeName=item.assignee_name;
     if(assigneeId){const member=await requirePool().query('SELECT u.display_name FROM project_members pm JOIN users u ON u.id=pm.user_id WHERE pm.project_id=$1 AND pm.user_id=$2',[item.project_id,assigneeId]);if(!member.rowCount)return res.status(400).json({error:'INVALID_ASSIGNEE'});assigneeName=member.rows[0].display_name;}else if(b.assigneeId!==undefined)assigneeName=null;
-    await requirePool().query(`UPDATE record_analysis_items SET title=$1,details=$2,assignee_name=$3,assignee_id=$4,due_at=$5,requirements=$6,notes=$7,next_step=$8 WHERE id=$9`,[b.title??item.title,b.details??item.details,assigneeName,assigneeId,dueAt,b.requirements??item.requirements,b.notes??item.notes,b.nextStep??item.next_step,item.id]);
+    const updated = await requirePool().query(`UPDATE record_analysis_items SET title=$1,details=$2,assignee_name=$3,assignee_id=$4,due_at=$5,requirements=$6,notes=$7,next_step=$8 WHERE id=$9 AND status='proposed'`,[b.title??item.title,b.details??item.details,assigneeName,assigneeId,dueAt,b.requirements??item.requirements,b.notes??item.notes,b.nextStep??item.next_step,item.id]);
+    if (!updated.rowCount) return res.status(409).json({ error: 'ITEM_ALREADY_REVIEWED' });
     res.json({draft:await analysisDraftDetail(req.params.draftId,item.project_id)});
   }catch(e){handleDatabaseError(e,res);}
 });
@@ -305,16 +434,17 @@ router.post('/analysis-drafts/:draftId/task-comparisons',async(req,res)=>{
         reviews.push({...review,item:row,alreadyApplied:review.status==='already_applied'});continue;
       }
       const input={...row,assignee_id:row.assignee_id||(Number(row.assignee_matches)===1?row.resolved_assignee_id:null),assignee_display_name:row.assignee_name};
-      row.assignee_id=input.assignee_id;row.assignee_display_name=input.assignee_display_name;
+      if (!row.analysis_metadata) row.assignee_id=input.assignee_id;
+      row.assignee_display_name=input.assignee_display_name;
       const comparison=compareTaskCandidate(input,taskRows.rows,row.evidence||[]);
       const saved=await pool.query(`INSERT INTO record_analysis_task_reviews(item_id,project_id,status,comparison_type,candidate_matches)
         VALUES($1,$2,'pending',$3,$4::jsonb)
         ON CONFLICT(item_id) DO UPDATE SET comparison_type=EXCLUDED.comparison_type,candidate_matches=EXCLUDED.candidate_matches,updated_at=now()
         WHERE record_analysis_task_reviews.status='pending' RETURNING *`,[row.id,projectId,comparison.type,JSON.stringify(comparison.candidates)]);
       const review=saved.rows[0]||(await pool.query('SELECT * FROM record_analysis_task_reviews WHERE item_id=$1',[row.id])).rows[0];
-      reviews.push({...review,item:row,comparison,assigneeNeedsConfirmation:Boolean(row.assignee_name&&Number(row.assignee_matches)!==1)});
+      reviews.push({...review,item:row,comparison,assigneeNeedsConfirmation: row.analysis_metadata ? !row.assignee_id : Boolean(row.assignee_name&&Number(row.assignee_matches)!==1)});
     }
-    res.json({reviews,notice:'규칙 기반 Mock 비교입니다. 자동 업무 변경은 하지 않으며, 관리자 승인 후에만 반영됩니다.'});
+    res.json({reviews,notice:'기존 업무와 비교했습니다. 프로젝트 관리자가 승인하면 선택한 변경이 반영됩니다.'});
   }catch(e){handleDatabaseError(e,res);}
 });
 router.get('/analysis-drafts/:draftId/history-diff',async(req,res)=>{
@@ -343,6 +473,14 @@ router.get('/analysis-drafts/:draftId/history-diff',async(req,res)=>{
     res.json({previousDraft:previous.rows[0],changes,duplicateMessageCount:draft.duplicate_message_count,notice:'이 차이는 규칙 기반 Mock 참고 정보입니다. 이전 내용을 자동 수정하지 않습니다.'});
   }catch(e){handleDatabaseError(e,res);}
 });
+function candidateDeadline(item) {
+  const metadata = item.analysis_metadata;
+  if (metadata?.datePrecision === 'date' && item.due_at && Date.parse(metadata.resolvedAt) === Date.parse(item.due_at)) {
+    return null;
+  }
+  return item.due_at;
+}
+
 router.post('/analysis-drafts/:draftId/task-comparisons/:itemId/apply',async(req,res)=>{
   const pool=requirePool();const client=await pool.connect();
   try{
@@ -367,7 +505,8 @@ router.post('/analysis-drafts/:draftId/task-comparisons/:itemId/apply',async(req
     const body=req.body||{};let taskId;let before=null;let after;
     if(action==='create'){
       const title=typeof body.title==='string'?body.title.trim():'';const description=typeof body.description==='string'?body.description:item.details;const requirements=typeof body.requirements==='string'?body.requirements:item.requirements;
-      const dueAt=body.dueAt?new Date(body.dueAt):item.due_at;const assigneeId=body.assigneeId||item.assignee_id||null;
+      const dueAt=body.dueAt?new Date(body.dueAt):candidateDeadline(item);
+      const assigneeId=body.assigneeId===undefined ? item.assignee_id : body.assigneeId||null;
       if(!title||title.length>160||description.length>5000||requirements.length>5000||!dueAt||Number.isNaN(new Date(dueAt).getTime())){await client.query('ROLLBACK');return res.status(400).json({error:'INVALID_NEW_TASK',message:'업무명과 유효한 마감일을 입력해 주세요.'});}
       if(assigneeId){const valid=await client.query('SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2',[item.project_id,assigneeId]);if(!valid.rowCount){await client.query('ROLLBACK');return res.status(400).json({error:'INVALID_ASSIGNEE'});}}
       const created=await client.query(`INSERT INTO tasks(project_id,title,description,requirements,assignee_id,due_at,created_by)
@@ -387,7 +526,7 @@ router.post('/analysis-drafts/:draftId/task-comparisons/:itemId/apply',async(req
       if(fields.includes('description'))values.description=typeof body.description==='string'?body.description:item.details;
       if(fields.includes('requirements'))values.requirements=typeof body.requirements==='string'?body.requirements:item.requirements;
       if(fields.includes('assigneeId'))values.assigneeId=body.assigneeId||null;
-      if(fields.includes('dueAt'))values.dueAt=body.dueAt?new Date(body.dueAt):item.due_at;
+      if(fields.includes('dueAt'))values.dueAt=body.dueAt?new Date(body.dueAt):candidateDeadline(item);
       if(!values.title||values.title.length>160||values.description.length>5000||values.requirements.length>5000||!values.dueAt||Number.isNaN(new Date(values.dueAt).getTime())){await client.query('ROLLBACK');return res.status(400).json({error:'INVALID_TASK_UPDATE'});}
       if(values.assigneeId){const valid=await client.query('SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2',[item.project_id,values.assigneeId]);if(!valid.rowCount){await client.query('ROLLBACK');return res.status(400).json({error:'INVALID_ASSIGNEE'});}}
       before={id:task.id,title:task.title,description:task.description,requirements:task.requirements,assigneeId:task.assignee_id,dueAt:task.due_at,status:task.status,updatedAt:task.updated_at};
@@ -417,7 +556,7 @@ router.post('/analysis-drafts/:draftId/items/:itemId/review',async(req,res)=>{
     if(decision==='approve'&&item.category==='task'){
       const comparison=await client.query('SELECT status FROM record_analysis_task_reviews WHERE item_id=$1',[item.id]);
       if(comparison.rowCount){await client.query('ROLLBACK');return res.status(409).json({error:'USE_TASK_COMPARISON_REVIEW',message:'STEP 5 비교 검토를 통해 승인해 주세요.'});}
-      if(!item.due_at){await client.query('ROLLBACK');return res.status(400).json({error:'TASK_DUE_DATE_REQUIRED',message:'업무 후보를 승인하기 전에 마감일을 입력해 주세요.'});}
+      if(!candidateDeadline(item)){await client.query('ROLLBACK');return res.status(400).json({error:'TASK_DUE_DATE_REQUIRED',message:'업무 후보를 승인하기 전에 마감일을 입력해 주세요.'});}
       if(item.assignee_id){const assigned=await client.query('SELECT 1 FROM project_members WHERE project_id=$1 AND user_id=$2',[item.project_id,item.assignee_id]);if(!assigned.rowCount){await client.query('ROLLBACK');return res.status(400).json({error:'INVALID_ASSIGNEE'});}}
       const created=await client.query(`INSERT INTO tasks(project_id,title,description,requirements,assignee_id,due_at,created_by)
         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,[item.project_id,item.title,item.details,item.requirements,item.assignee_id,item.due_at,req.session.userId]);taskId=created.rows[0].id;
@@ -508,3 +647,4 @@ router.get('/submissions/:submissionId/download',async(req,res)=>{try{const r=aw
 module.exports=router;
 module.exports.parseRecordMessages=parseRecordMessages;
 module.exports.messageFingerprint=messageFingerprint;
+module.exports.analysisInput = analysisInput;

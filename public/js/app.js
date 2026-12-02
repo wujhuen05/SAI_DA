@@ -38,7 +38,6 @@ let tasksFetchedAt = 0;
 let recordItems = [];
 let storageUsage = null;
 let storageAvailable = false;
-let selectedRecordFile = null;
 let analysisDrafts = [];
 let activeAnalysisDraft = null;
 let taskComparisons = [];
@@ -50,7 +49,6 @@ let assistantLoading = false;
 let assistantSending = false;
 let letterRecipients = [];
 let letterInbox = [];
-let letterOriginal = '';
 let letterDraft = '';
 let letterModeNote = '';
 let activeLetter = null;
@@ -393,7 +391,7 @@ async function loadAssistantConversation(projectId=currentProject?.id,force=true
   finally{assistantLoading=false;if(currentProject?.id===projectId&&currentMode==='chat')render();}
 }
 
-function clearLetterDraft(){letterOriginal='';letterDraft='';letterModeNote='';activeLetter=null;letterRequestKey=null;letterSending=false;}
+function clearLetterDraft(){letterDraft='';letterModeNote='';activeLetter=null;letterRequestKey=null;letterSending=false;}
 
 async function loadLetterData(projectId=currentProject?.id){
   if(!projectId||currentMode!=='letter')return;
@@ -414,10 +412,9 @@ async function openPrivateLetter(id){
 
 async function sendPrivateLetter(){
   if(letterSending)return;
-  const input=document.querySelector('#letter-original');if(input)letterOriginal=input.value;
   const finalArea=document.querySelector('#letter-final');if(finalArea)letterDraft=finalArea.value;
   const target=document.querySelector('#letter-recipient')?.value;
-  if(!letterDraft.trim()){showToast('Mock 정리 후 전달문을 확인하고 수정해 주세요.',true);return;}
+  if(!letterDraft.trim()){showToast('최종 전달문을 작성해 주세요.',true);return;}
   if(!target){showToast('프로젝트의 수신자를 선택해 주세요.',true);return;}
   const recipients=target==='__team__'?letterRecipients.map(r=>r.id):[target];
   if(!recipients.length){showToast('전달할 프로젝트 멤버가 없습니다.',true);return;}
@@ -485,12 +482,12 @@ function historyDiffView(diff) {
 }
 function recordsView() {
   const draftCards=analysisDrafts.map(d=>`<button type="button" class="analysis-draft-button ${activeAnalysisDraft?.id===d.id?'is-active':''}" data-analysis-draft="${d.id}"><strong>${escapeHtml(d.original_name)}</strong><small>${d.source_kind==='kakao'?'카카오톡':'회의록'} · ${new Date(d.created_at).toLocaleString('ko-KR')} · ${d.item_count}개 항목${d.duplicate_message_count?` · 중복 메시지 ${d.duplicate_message_count}개 제외`:''} · ${escapeHtml(d.mode_label)}</small></button>`).join('');
-  return `<section class="page-heading"><div><p class="eyebrow">COLLABORATION RECORDS</p><h1>협업 기록 분석</h1><p>브라우저에서 읽은 TXT/MD 내용을 Mock 규칙 분석으로 검토합니다.</p></div></section>
-    <div class="records-grid"><section class="upload-panel"><div class="section-heading"><h2>기록 미리보기 및 분석</h2><span class="tag amber">TXT/MD · 최대 2MB</span></div><p class="upload-footnote">파일 원문은 브라우저에서 읽고 요청 중에만 서버로 전달됩니다. Storage에는 저장하지 않습니다. Neon에는 분석 결과와 근거 문장만 저장합니다.</p><div class="drop-zone"><span class="upload-symbol-large" aria-hidden="true">↑</span><strong>카카오톡 TXT 또는 회의록 TXT/MD 선택</strong><label class="button secondary" for="record-file">파일 선택</label><input class="file-input" id="record-file" type="file" accept=".txt,.md,text/plain,text/markdown"></div><textarea id="record-preview" class="record-preview" rows="8" readonly placeholder="선택한 파일 내용 미리보기"></textarea><p class="upload-status" id="upload-status" role="status">실제 AI나 외부 API는 호출하지 않습니다.</p><form id="record-analyze-form"><button class="button" id="record-analyze" type="submit" disabled style="width:100%">Mock 분석 실행</button></form>
+  return `<section class="page-heading"><div><p class="eyebrow">COLLABORATION RECORDS</p><h1>협업 기록 분석</h1><p>회의 기록에서 업무 후보와 결정 사항을 검토합니다.</p></div></section>
+    <div class="records-grid"><section class="upload-panel"><div class="section-heading"><h2>기록 분석</h2></div><a class="button" href="/app/records">기록 분석 열기</a>
     <h3>이 프로젝트의 분석 초안</h3><div class="analysis-draft-list">${draftCards||'<p>아직 분석 초안이 없습니다.</p>'}</div>
-    ${activeAnalysisDraft?`<section class="analysis-results"><div class="section-heading"><h2>${escapeHtml(activeAnalysisDraft.original_name)}</h2><div class="heading-actions"><span class="tag amber">${escapeHtml(activeAnalysisDraft.mode_label)} · ${activeAnalysisDraft.status==='reviewed'?'검토 완료':'검토 중'}</span><button class="button secondary" data-draft-history="${activeAnalysisDraft.id}">이전 기록과 차이 보기</button></div></div><p class="upload-footnote">테스트용 규칙 기반 Mock 결과이며 AI 생성 결과가 아닙니다. 추출 오류와 불확실성을 확인한 뒤 검토해 주세요.${activeAnalysisDraft.duplicate_message_count?` 이전 기록과 겹치는 메시지 ${activeAnalysisDraft.duplicate_message_count}개는 이번 분석에서 제외했습니다.`:''}</p>${activeAnalysisDraft.items.map(item=>analysisItemView(item,activeAnalysisDraft)).join('')||'<p>추출된 항목이 없습니다.</p>'}${historyDiffView(recordHistoryDiff)}${taskComparisons.length?`<section class="task-comparison-results"><div class="section-heading"><h2>기존 업무와 비교</h2><span class="tag amber">Mock 규칙 제안 · 자동 반영 안 함</span></div>${taskComparisons.map(review=>taskComparisonView(review,activeAnalysisDraft)).join('')}</section>`:''}</section>`:''}
+    ${activeAnalysisDraft?`<section class="analysis-results"><div class="section-heading"><h2>${escapeHtml(activeAnalysisDraft.original_name)}</h2><div class="heading-actions"><span class="tag amber">${escapeHtml(activeAnalysisDraft.mode_label)} · ${activeAnalysisDraft.status==='reviewed'?'검토 완료':'검토 중'}</span><button class="button secondary" data-draft-history="${activeAnalysisDraft.id}">이전 기록과 차이 보기</button></div></div><p class="upload-footnote">원문 근거와 확인이 필요한 항목을 검토해 주세요.${activeAnalysisDraft.duplicate_message_count?` 이전 기록과 겹치는 메시지 ${activeAnalysisDraft.duplicate_message_count}개는 이번 분석에서 제외했습니다.`:''}</p>${activeAnalysisDraft.items.map(item=>analysisItemView(item,activeAnalysisDraft)).join('')||'<p>추출된 항목이 없습니다.</p>'}${historyDiffView(recordHistoryDiff)}${taskComparisons.length?`<section class="task-comparison-results"><div class="section-heading"><h2>기존 업무와 비교</h2><span class="tag amber">Mock 규칙 제안 · 자동 반영 안 함</span></div>${taskComparisons.map(review=>taskComparisonView(review,activeAnalysisDraft)).join('')}</section>`:''}</section>`:''}
     <div class="record-list"><h3>STEP 3 저장 파일</h3>${recordItems.map(r=>`<div class="activity-item"><span class="tag amber">${escapeHtml(r.retention_state||r.status)}</span><div class="activity-copy"><strong>${escapeHtml(r.original_name)}</strong><small>${new Date(r.created_at).toLocaleString('ko-KR')}</small></div></div>`).join('')||'<p>저장형 업로드 파일이 없습니다.</p>'}</div></section>
-    <aside class="panel"><div class="analysis-intro">${mascotImage('thinking', 'analysis-mascot')}<div><div class="section-heading"><h2>비용 안전 모드</h2></div><p>STEP 4 Mock만 활성화되어 있습니다.</p></div></div><ul class="checklist"><li><span class="checkmark">01</span><span>주요 논의·쟁점·결정·미결정</span></li><li><span class="checkmark">02</span><span>업무 후보·담당자·마감·수행 조건</span></li><li><span class="checkmark">03</span><span>항목별 원문 근거와 불확실성</span></li><li><span class="checkmark">04</span><span>관리자 승인 후에만 업무 반영</span></li></ul><p class="upload-footnote">OpenAI 호출 없음 · 저장소 업로드 없음 · 개인 챗봇 및 편지 데이터와 분리</p></aside></div>`;
+    </div>`;
 }
 
 function assistantView() {
@@ -502,7 +499,7 @@ function assistantView() {
     ...(tasks[0]?.title ? [`${tasks[0].title} 업무의 제출 현황은?`] : [])
   ];
   const messageContent = letterMode
-    ? `<div class="letter-banner"><span aria-hidden="true">♡</span><span><strong>마음의 편지 · 비공개 모드</strong>상담 원문은 브라우저 메모리에만 있으며 프로젝트 조회나 일반 채팅 기록으로 보내지 않습니다. 화면을 떠나면 임시 원문과 초안을 지웁니다.</span></div><div class="letter-workspace"><section class="letter-compose"><label for="letter-original">전하고 싶은 마음 · 나만 볼 수 있어요</label><textarea id="letter-original" maxlength="4000" placeholder="고민이나 전하고 싶은 말을 편하게 적어 주세요.">${escapeHtml(letterOriginal)}</textarea><div class="letter-actions"><button class="button secondary" type="button" data-letter-action="clear">초안 지우기</button><button class="button" type="button" data-letter-action="polish">Mock 문장 정리</button></div><p class="upload-footnote">규칙 기반 Mock입니다. 일부 문장 표현을 다듬으며 의미가 달라지지 않았는지 직접 확인해 주세요. 원문은 서버로 전송되지 않습니다.</p>${letterDraft?`<div class="letter-derived"><strong>문장 정리 안내</strong><p>${escapeHtml(letterModeNote||'문안을 직접 확인해 주세요.')}</p><label for="letter-final">전달문 · 직접 수정 가능</label><textarea id="letter-final" maxlength="4000">${escapeHtml(letterDraft)}</textarea></div>`:''}<label for="letter-recipient">수신 대상</label><select id="letter-recipient"><option value="">프로젝트 멤버 선택 (교수님은 등록된 계정만)</option>${letterRecipients.map(r=>`<option value="${r.id}">${escapeHtml(r.displayName)} · ${escapeHtml(r.role)}${r.displayName.toLowerCase().includes('교수')?' · 교수님 계정':''}</option>`).join('')}<option value="__team__">프로젝트 팀원 전체</option></select><button class="button lime" type="button" data-letter-action="send" ${!letterDraft||!currentProject?'disabled':''}>내용 확인 후 전달</button><p class="upload-status" role="status">${escapeHtml(letterModeNote&&letterModeNote.startsWith('전달')?letterModeNote:'전달 전 마지막 확인 창이 표시됩니다.')}</p></section><section class="letter-inbox"><div class="section-heading"><h3>받은 마음의 편지</h3><button class="text-button" type="button" data-letter-action="refresh">새로고침</button></div>${activeLetter?`<article class="letter-read"><small>${new Date(activeLetter.created_at).toLocaleString('ko-KR')} · ${activeLetter.anonymous?'익명 전달':'전달'}</small><p>${escapeHtml(activeLetter.body).replace(/\n/g,'<br>')}</p><button class="text-button" type="button" data-letter-action="close-detail">목록으로</button></article>`:letterInbox.length?letterInbox.map(m=>`<button class="letter-inbox-item ${m.read_at?'':'unread'}" type="button" data-letter-id="${m.id}"><strong>${m.read_at?'읽음':'읽지 않음'} · ${m.anonymous?'익명 편지':'마음의 편지'}</strong><small>${new Date(m.created_at).toLocaleString('ko-KR')}</small><span>${escapeHtml(m.body.slice(0,100))}${m.body.length>100?'…':''}</span></button>`).join(''):'<p>이 프로젝트에서 받은 편지가 없습니다.</p>'}</section></div>`
+    ? `<div class="letter-banner"><span aria-hidden="true">♡</span><span><strong>마음의 편지 · 비공개 모드</strong>상담 원문은 브라우저 메모리에만 있으며 프로젝트 조회나 일반 채팅 기록으로 보내지 않습니다. 화면을 떠나면 임시 원문과 초안을 지웁니다.</span></div><div class="letter-workspace"><section class="letter-compose"><label for="letter-final">최종 전달문</label><textarea id="letter-final" maxlength="4000" placeholder="전할 내용을 적어 주세요.">${escapeHtml(letterDraft)}</textarea><button class="button secondary" type="button" data-letter-action="clear">초안 지우기</button><p class="upload-footnote">이 화면에서는 전달문을 직접 작성합니다. <a href="/app/letters">React 편지 화면으로 이동</a></p><label for="letter-recipient">수신 대상</label><select id="letter-recipient"><option value="">프로젝트 멤버 선택 (교수님은 등록된 계정만)</option>${letterRecipients.map(r=>`<option value="${r.id}">${escapeHtml(r.displayName)} · ${escapeHtml(r.role)}${r.displayName.toLowerCase().includes('교수')?' · 교수님 계정':''}</option>`).join('')}<option value="__team__">프로젝트 팀원 전체</option></select><button class="button lime" type="button" data-letter-action="send" ${!currentProject?'disabled':''}>내용 확인 후 전달</button><p class="upload-status" role="status">${escapeHtml(letterModeNote&&letterModeNote.startsWith('전달')?letterModeNote:'전달 전 마지막 확인 창이 표시됩니다.')}</p></section><section class="letter-inbox"><div class="section-heading"><h3>받은 마음의 편지</h3><button class="text-button" type="button" data-letter-action="refresh">새로고침</button></div>${activeLetter?`<article class="letter-read"><small>${new Date(activeLetter.created_at).toLocaleString('ko-KR')} · ${activeLetter.anonymous?'익명 전달':'전달'}</small><p>${escapeHtml(activeLetter.body).replace(/\n/g,'<br>')}</p><button class="text-button" type="button" data-letter-action="close-detail">목록으로</button></article>`:letterInbox.length?letterInbox.map(m=>`<button class="letter-inbox-item ${m.read_at?'':'unread'}" type="button" data-letter-id="${m.id}"><strong>${m.read_at?'읽음':'읽지 않음'} · ${m.anonymous?'익명 편지':'마음의 편지'}</strong><small>${new Date(m.created_at).toLocaleString('ko-KR')}</small><span>${escapeHtml(m.body.slice(0,100))}${m.body.length>100?'…':''}</span></button>`).join(''):'<p>이 프로젝트에서 받은 편지가 없습니다.</p>'}</section></div>`
     : `<div class="chat-messages" id="chat-messages">${assistantLoading?'<p class="assistant-empty">프로젝트 대화를 불러오는 중입니다.</p>':!currentProject?'<p class="assistant-empty">프로젝트를 선택하면 해당 프로젝트의 업무와 기록을 질문할 수 있습니다.</p>':assistantMessages.length?assistantMessages.map(message=>`<div class="message-row ${message.role==='user'?'user':''}">${message.role==='assistant'?`<span class="message-avatar">${mascotImage('speech','message-mascot')}</span>`:''}<div class="message-bubble"><div class="assistant-message-content">${escapeHtml(message.content).replace(/\n/g,'<br>')}</div>${message.role==='assistant'?`<small class="assistant-rule-label">규칙 기반 Neon 조회 · OpenAI 미호출${message.ephemeral?' · 저장 안 함':''}</small>${message.sources?.length?`<div class="assistant-sources">자료: ${message.sources.map(source=>escapeHtml(source.label||source.type)).join(' · ')}</div>`:''}`:''}</div></div>`).join(''):'<p class="assistant-empty">아직 이 프로젝트에서 나눈 대화가 없습니다. 예시 질문을 선택하거나 직접 질문해 보세요.</p>'}</div><div class="chat-notice">프로젝트 ${escapeHtml(currentProject?.name||'미선택')}의 Neon 데이터만 조회합니다. 답변은 규칙 기반이며 실제 OpenAI API는 호출하지 않습니다.</div><form class="chat-composer" id="chat-form"><textarea name="question" aria-label="프로젝트에 질문" maxlength="2000" placeholder="프로젝트 업무와 기록을 질문하세요." ${!currentProject||assistantSending?'disabled':''} required></textarea><button class="button" type="submit" ${!currentProject||assistantSending?'disabled':''} aria-label="질문하기">${assistantSending?'…':'↑'}</button></form>`;
 
   return `<section class="page-heading"><div><p class="eyebrow">YOUR PRIVATE AI</p><h1>${letterMode ? '마음의 편지' : '내 AI 도우미'}</h1><p>${letterMode ? '같은 개인 도우미 안의 비공개 모드입니다.' : '선택한 프로젝트의 Neon 업무와 기록만 읽어 답합니다.'}</p></div><div class="heading-actions"><span class="tag">프로젝트 · ${escapeHtml(currentProject?.name||'선택되지 않음')}</span><button class="button ${letterMode ? 'secondary' : ''}" data-mode="${letterMode ? 'chat' : 'letter'}">${letterMode ? '✳ 프로젝트 질문' : '♡ 마음의 편지'}</button></div></section>
@@ -628,11 +625,6 @@ document.addEventListener('click', (event) => {
 
   const letterAction=event.target.closest('[data-letter-action]')?.dataset.letterAction;
   if(letterAction==='clear'){clearLetterDraft();render();return;}
-  if(letterAction==='polish'){
-    const input=document.querySelector('#letter-original');letterOriginal=input?.value||'';
-    if(!letterOriginal.trim()){showToast('먼저 전하고 싶은 내용을 입력해 주세요.',true);return;}
-    const result=window.mockPolishLetter(letterOriginal);letterDraft=result.draft;letterModeNote=result.note;render();return;
-  }
   if(letterAction==='refresh'){loadLetterData(currentProject?.id);return;}
   if(letterAction==='close-detail'){activeLetter=null;render();return;}
   if(letterAction==='send'){sendPrivateLetter();return;}
@@ -643,8 +635,7 @@ document.addEventListener('click', (event) => {
   }
 });
 
-document.addEventListener('change', (event) => {
-  if(event.target.matches('#letter-original')){letterOriginal=event.target.value;letterRequestKey=null;}
+document.addEventListener('change', async (event) => {
   if(event.target.matches('#letter-final')){letterDraft=event.target.value;letterRequestKey=null;}
   if(event.target.matches('#letter-recipient'))letterRequestKey=null;
   if(event.target.matches('[data-submission-mode]')){
@@ -656,16 +647,7 @@ document.addEventListener('change', (event) => {
     apiRequest(`/api/work/tasks/${event.target.dataset.taskStatus}`, { method:'PATCH', body:JSON.stringify({status:event.target.value}) })
       .then(async()=>{await loadProjectData();render();}).catch(e=>showToast(e.message,true));
   }
-  if (event.target.id !== 'record-file' || !event.target.files?.length) return;
-  selectedRecordFile = event.target.files[0];
-  const status = document.querySelector('#upload-status');
-  const preview = document.querySelector('#record-preview');
-  const uploadButton = document.querySelector('#record-analyze');
-  if (selectedRecordFile.size > 2 * 1024 * 1024) { status.textContent='협업 기록은 파일당 2MB 이하여야 합니다.'; selectedRecordFile=null; uploadButton.disabled=true; return; }
-  if (!['.txt','.md'].includes(selectedRecordFile.name.slice(selectedRecordFile.name.lastIndexOf('.')).toLowerCase())) { status.textContent='TXT 또는 MD 파일만 선택할 수 있습니다.'; selectedRecordFile=null; uploadButton.disabled=true; return; }
-  const reader = new FileReader();
-  reader.onload = () => { preview.value=String(reader.result||''); status.textContent=`${selectedRecordFile.name} 미리보기입니다. 확인 후 Mock 분석을 실행하세요.`; uploadButton.disabled=false; };
-  reader.readAsText(selectedRecordFile);
+
 });
 
 document.addEventListener('click', async (event) => {
@@ -708,10 +690,6 @@ document.addEventListener('click', async (event) => {
       area.innerHTML=data.submissions.length ? data.submissions.map(s=>{const lateMs=s.is_late?new Date(s.submitted_at)-new Date(data.deadline):0;const lateText=lateMs?` · 지각 ${Math.floor(lateMs/86400000)}일 ${Math.floor(lateMs%86400000/3600000)}시간 ${Math.floor(lateMs%3600000/60000)}분`:'';const action=s.submission_type==='link'?`<a href="${escapeHtml(s.original_name)}" target="_blank" rel="noopener noreferrer">링크 열기</a>`:`<a href="/api/work/submissions/${s.id}/download">다운로드</a>`;return `<div class="history-row"><span>${s.submission_type==='link'?'외부 링크':escapeHtml(s.original_name)} · ${seoulTime(s.submitted_at)} · ${s.is_late?'지각 제출'+lateText:'정시 제출'}</span>${action}</div>`;}).join('') : '<p>제출 이력이 없습니다.</p>';
     } catch(e){showToast(e.message,true);}
   }
-});
-
-document.addEventListener('change', (event) => {
-  if (event.target.matches('#record-file')) return;
 });
 
 document.addEventListener('submit', (event) => {
@@ -777,12 +755,6 @@ document.addEventListener('submit', (event) => {
       }
       await loadProjectData();render();showToast(submission.is_late?`지각 제출 완료 · ${seoulTime(submission.submitted_at)}`:`제출 완료 · ${seoulTime(submission.submitted_at)}`);
     })().catch(e=>showToast(e.message,true));
-  }
-  if (event.target.matches('#record-analyze-form')) {
-    event.preventDefault(); if(!selectedRecordFile||!currentProject)return;
-    const file=selectedRecordFile;const text=document.querySelector('#record-preview').value;const button=document.querySelector('#record-analyze');button.disabled=true;
-    (async()=>{const {draft,notice}=await apiRequest(`/api/work/projects/${currentProject.id}/analysis-drafts`,{method:'POST',body:JSON.stringify({originalName:file.name,text})});activeAnalysisDraft=draft;selectedRecordFile=null;taskComparisons=[];recordHistoryDiff=null;await loadProjectData();render();showToast(notice);})()
-      .catch(e=>{const status=document.querySelector('#upload-status');if(status)status.textContent=e.message;button.disabled=false;});
   }
   if (event.target.matches('[data-analysis-edit]')) {
     event.preventDefault();const form=event.target;const values=Object.fromEntries(new FormData(form));
