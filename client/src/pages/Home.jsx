@@ -4,7 +4,7 @@ import { RoadmapSummary } from './Roadmap.jsx';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, dateTime, json, messageOf } from '../api.js';
 import { projectRoles, useAuth, useProjects } from '../session.js';
-import { ErrorNotice, PageHeading, PanelHeader, RPGDialogue, TaskSubmissionTag } from '../ui.jsx';
+import { BrandLogo, ErrorNotice, PageHeading, PanelHeader, RPGDialogue, TaskSubmissionTag } from '../ui.jsx';
 
 export default function Home() {
   const { user } = useAuth();
@@ -87,9 +87,13 @@ export default function Home() {
   return (
     <main className="page">
       <div className="hero home-hero">
-        <PageHeading title={project.name} />
+        <div className="home-project-heading">
+          <BrandLogo className="home-brand-logo" alt="" />
+          <PageHeading title={project.name} />
+        </div>
         <RPGDialogue
           mood="default"
+          idle
           interactive
           action={
             <Link className="button small" to="/app/tasks">
@@ -135,7 +139,7 @@ export default function Home() {
                 </Link>
               }
             >
-              {data.summary.deadline_soon > 0 && `24시간 전 마감 알림 ${data.summary.deadline_soon}개`}
+              {data.summary.deadline_soon > 0 && `24시간 이내 마감 업무 ${data.summary.deadline_soon}개`}
               {data.summary.deadline_soon > 0 && data.summary.deadline_today > 0 && ' · '}
               {data.summary.deadline_today > 0 && `오늘 마감 ${data.summary.deadline_today}개`}
               {data.summary.overdue > 0 && ` · 미완료·미제출 마감 초과 ${data.summary.overdue}개`}
@@ -144,7 +148,7 @@ export default function Home() {
           <section className="card panel" aria-label="마감 임박 요약">
             <PanelHeader title="마감 임박 요약" />
             <div className="grid-3 mt-4">
-              <DeadlineMetric label="24시간 전" value={data.summary.deadline_soon ?? 0} />
+              <DeadlineMetric label="24시간 이내" value={data.summary.deadline_soon ?? 0} />
               <DeadlineMetric label="오늘 마감" value={data.summary.deadline_today ?? 0} />
               <DeadlineMetric label="마감 초과" value={data.summary.overdue ?? 0} overdue />
             </div>
@@ -163,7 +167,7 @@ export default function Home() {
                   checked={reminderPreferences.remindersEnabled}
                   onChange={(event) => setReminderPreferences((previous) => ({ ...previous, remindersEnabled: event.target.checked }))}
                 />
-                <span><strong>마감 리마인드 받기</strong><small>24시간 전, 오늘 마감, 마감 초과</small></span>
+                <span><strong>마감 리마인드 받기</strong><small>24시간·3시간·30분 전, 마감 초과</small></span>
               </label>
               <label className="field">
                 기준 시간대
@@ -180,7 +184,7 @@ export default function Home() {
                 </datalist>
               </label>
             </div>
-            <p className="text-sm text-stone-600 mt-2">오늘 마감은 이 시간대의 현지 날짜를 기준으로 합니다. 자동 점검은 하루 한 번 실행될 수 있어 생성 시각은 정확한 마감 시각과 다를 수 있습니다.</p>
+            <p className="text-sm text-stone-600 mt-2">마감 리마인드는 이 계정의 설정을 따릅니다. 예약 점검은 아직 활성화되지 않았으며, 현재는 대시보드나 알림함을 열 때 내부 알림을 점검합니다.</p>
             <ErrorNotice>{preferenceError}</ErrorNotice>
             {preferenceNotice && <p className="notice" role="status">{preferenceNotice}</p>}
             <button className="button mt-3" disabled={preferenceBusy || !reminderPreferences.available}>

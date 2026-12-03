@@ -44,7 +44,11 @@
   --radius: 7px;
   --radius-small: 5px;
   --card-padding: clamp(16px, 2.1vw, 24px);
-  --motion-fast: 140ms;
+  --motion-fast: 190ms;
+  --motion-enter: 380ms;
+  --motion-idle: 4.4s;
+  --motion-ambient: 24s;
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --danger: #a7463d;
 }
 * {
@@ -81,6 +85,8 @@ a {
   text-decoration: none;
 }
 .app-frame {
+  position: relative;
+  z-index: 1;
   min-height: 100vh;
 }
 .sidebar {
@@ -101,11 +107,14 @@ a {
   min-height: 44px;
   margin: 0 0 22px 3px;
 }
-.brand img {
+.brand-logo {
   display: block;
-  width: 128px;
+  width: var(--brand-logo-width, 128px);
   height: auto;
-  border-radius: 10px;
+  max-width: 100%;
+  flex: none;
+  object-fit: contain;
+  object-position: center;
 }
 .workspace-trigger {
   display: flex;
@@ -674,7 +683,6 @@ a {
 .auth-logo {
   width: min(168px, 65%);
   height: auto;
-  border-radius: 12px;
 }
 .auth-promise {
   max-width: 500px;
@@ -939,6 +947,7 @@ details[open] > .task-summary::after {
 .pixel-progress::before {
   width: var(--submission-progress);
   background: var(--forest);
+  transition: width 420ms var(--motion-ease);
 }
 .pixel-progress::after {
   background: repeating-linear-gradient(
@@ -962,13 +971,13 @@ details[open] > .task-summary::after {
 /* Workspace controls and panel system */
 .workspace-brand {
   margin-left: 3px;
-  padding: 6px;
-  background: var(--mint);
-  border: 1px solid var(--line);
-  border-radius: 14px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
 }
-.workspace-brand img {
-  border-radius: 9px;
+.workspace-brand .brand-logo {
+  --brand-logo-width: 148px;
 }
 .workspace-trigger,
 .project-menu,
@@ -1066,6 +1075,18 @@ details[open] > .task-summary::after {
   grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
   align-items: center;
   gap: 24px;
+}
+.home-project-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: clamp(12px, 2vw, 22px);
+}
+.home-brand-logo {
+  --brand-logo-width: clamp(92px, 11vw, 136px);
+}
+.home-project-heading .page-heading {
+  min-width: 0;
 }
 .rpg-dialogue {
   display: grid;
@@ -1345,6 +1366,9 @@ details[open] > .task-summary::after {
 .main-column .page,
 .project-toast {
   animation: workspace-enter var(--motion-fast) ease-out;
+}
+.main-column .page {
+  animation: none;
 }
 @media (max-width: 980px) {
   .home-hero {
@@ -1694,6 +1718,178 @@ details[open] > .task-summary::after {
   }
   .button:active:not(:disabled) {
     transform: none;
+  }
+}
+
+/* Shared motion system · RETRO WORKSPACE 2.0 */
+.motion-background {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  background:
+    radial-gradient(ellipse at 14% 8%, rgb(223 241 216 / 54%), transparent 30%),
+    radial-gradient(ellipse at 88% 84%, rgb(250 239 219 / 42%), transparent 28%);
+}
+.motion-background::before {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgb(28 89 60 / 2.2%) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(28 89 60 / 2.2%) 1px, transparent 1px);
+  background-size: 32px 32px;
+  content: '';
+  mask-image: linear-gradient(135deg, #000 0%, transparent 48%, #000 100%);
+}
+.motion-background--auth {
+  background:
+    radial-gradient(ellipse at 12% 18%, rgb(214 239 205 / 58%), transparent 34%),
+    radial-gradient(ellipse at 84% 78%, rgb(250 239 219 / 48%), transparent 30%),
+    var(--canvas);
+}
+.motion-pixel {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: rgb(48 119 74 / 18%);
+  box-shadow: 9px 0 rgb(48 119 74 / 9%), 0 9px rgb(48 119 74 / 8%);
+  animation: ambient-pixel-drift var(--motion-ambient) ease-in-out infinite alternate;
+}
+.motion-pixel--one {
+  top: 17%;
+  left: 17%;
+}
+.motion-pixel--two {
+  right: 14%;
+  bottom: 20%;
+  animation-delay: -11s;
+  animation-duration: 28s;
+  opacity: 0.62;
+}
+.motion-cloud {
+  position: absolute;
+  width: clamp(105px, 14vw, 190px);
+  height: 31px;
+  border-radius: 24px;
+  background: rgb(255 255 246 / 34%);
+  box-shadow: 20px -12px 0 -4px rgb(255 255 246 / 28%), 50px -4px 0 -1px rgb(255 255 246 / 25%);
+  opacity: 0.56;
+  animation: ambient-cloud-drift 27s ease-in-out infinite alternate;
+}
+.motion-cloud--one {
+  top: 15%;
+  right: 16%;
+}
+.motion-cloud--two {
+  bottom: 18%;
+  left: 24%;
+  transform: scale(0.7);
+  animation-delay: -13s;
+  animation-duration: 30s;
+}
+.page-transition {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+.auth-page {
+  position: relative;
+  z-index: 1;
+}
+.auth-form-wrap {
+  position: relative;
+  z-index: 1;
+}
+@keyframes page-content-enter {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes ambient-pixel-drift {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(7px, -9px, 0);
+  }
+}
+@keyframes ambient-cloud-drift {
+  from {
+    translate: -4px 0;
+  }
+  to {
+    translate: 10px -4px;
+  }
+}
+@keyframes mascot-idle-breathe {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .page-transition > .page > :nth-child(1) {
+    animation: page-content-enter var(--motion-enter) var(--motion-ease) both;
+  }
+  .page-transition > .page > :nth-child(2) {
+    animation: page-content-enter var(--motion-enter) var(--motion-ease) 35ms both;
+  }
+  .page-transition > .page > :nth-child(3) {
+    animation: page-content-enter var(--motion-enter) var(--motion-ease) 70ms both;
+  }
+  .page-transition > .page > :nth-child(4) {
+    animation: page-content-enter var(--motion-enter) var(--motion-ease) 105ms both;
+  }
+  .page-transition > .auth-page > section,
+  .page-transition > .auth-form-wrap > :first-child {
+    animation: page-content-enter var(--motion-enter) var(--motion-ease) both;
+  }
+  .page-transition > .auth-page > section:nth-child(2),
+  .page-transition > .auth-form-wrap > :nth-child(2) {
+    animation-delay: 55ms;
+  }
+  [data-mascot-idle] {
+    animation: mascot-idle-breathe var(--motion-idle) ease-in-out infinite;
+    will-change: transform;
+  }
+  .roadmap-progress progress::-webkit-progress-value,
+  .roadmap-progress progress::-moz-progress-bar {
+    transition: width 420ms var(--motion-ease);
+  }
+}
+html[data-motion-visible='false'] .motion-background,
+html[data-motion-visible='false'] .motion-background::before,
+html[data-motion-visible='false'] .motion-background > *,
+html[data-motion-visible='false'] [data-mascot-idle],
+html[data-motion-visible='false'] .page-transition > *,
+html[data-motion-visible='false'] .page-transition > .page > *,
+html[data-motion-visible='false'] .page-transition > .auth-page > section,
+html[data-motion-visible='false'] .page-transition > .auth-form-wrap > * {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .motion-background::before,
+  .motion-background > *,
+  .page-transition > *,
+  .page-transition > .page > *,
+  [data-mascot-idle],
+  .pixel-progress::before,
+  .roadmap-progress progress::-webkit-progress-value,
+  .roadmap-progress progress::-moz-progress-bar {
+    animation: none !important;
+    transition: none !important;
+    will-change: auto;
   }
 }
 
@@ -2141,7 +2337,7 @@ details[open] > .task-summary::after {
   min-height: 100svh;
   grid-template-columns: minmax(0, 1.13fr) minmax(420px, 0.87fr);
   overflow: hidden;
-  background: var(--paper);
+  background: transparent;
 }
 .auth-brand-panel {
   position: relative;
@@ -2153,7 +2349,7 @@ details[open] > .task-summary::after {
   padding: clamp(24px, 4.7vw, 68px) clamp(26px, 6vw, 86px) 28px;
   background:
     radial-gradient(ellipse at 77% 17%, rgb(189 244 59 / 18%), transparent 33%),
-    linear-gradient(145deg, #f5f5e9 0%, #eff6e8 58%, #e8f3e4 100%);
+    linear-gradient(145deg, rgb(245 245 233 / 94%) 0%, rgb(239 246 232 / 94%) 58%, rgb(232 243 228 / 94%) 100%);
 }
 .auth-brand-panel::before {
   position: absolute;
@@ -2190,8 +2386,7 @@ details[open] > .task-summary::after {
   display: block;
   width: clamp(132px, 14vw, 166px);
   max-width: 56%;
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgb(16 77 57 / 8%);
+  height: auto;
 }
 .auth-brand-version {
   display: flex;
@@ -2328,9 +2523,6 @@ details[open] > .task-summary::after {
   height: auto;
   filter: drop-shadow(0 12px 13px rgb(52 88 53 / 12%));
 }
-.auth-mascot-image:not([data-mascot-motion]):not([data-mascot-play]) {
-  animation: auth-mascot-float 3.8s ease-in-out infinite;
-}
 .auth-dialogue {
   position: relative;
   z-index: 1;
@@ -2420,7 +2612,7 @@ details[open] > .task-summary::after {
   padding: clamp(24px, 5vw, 62px);
   background:
     radial-gradient(circle at 93% 8%, rgb(226 239 216 / 55%), transparent 24%),
-    #fffef9;
+    rgb(255 254 249 / 94%);
 }
 .auth-card {
   width: min(100%, 448px);
@@ -2643,15 +2835,6 @@ details[open] > .task-summary::after {
   font-size: 11px;
   line-height: 1.5;
   text-align: center;
-}
-@keyframes auth-mascot-float {
-  0%,
-  100% {
-    translate: 0 0;
-  }
-  50% {
-    translate: 0 -5px;
-  }
 }
 @keyframes auth-spin {
   to {

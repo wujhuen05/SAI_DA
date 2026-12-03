@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { api, messageOf } from './api.js';
 import { AuthContext } from './session.js';
 import Workspace from './Workspace.jsx';
 import Login from './pages/Login.jsx';
 import { ForgotPassword, ResetPassword } from './pages/PasswordReset.jsx';
+import { MotionBackground, PageTransition } from './ui.jsx';
 
 export default function App() {
+  const { pathname } = useLocation();
   const [user, updateUser] = useState(undefined);
   const [authError, setAuthError] = useState('');
   const [expired, setExpired] = useState(false);
@@ -40,13 +42,19 @@ export default function App() {
 
   if (user === undefined)
     return (
-      <main className="min-h-screen grid place-items-center" role="status">
-        로그인 상태를 확인하고 있어요…
-      </main>
+      <>
+        <MotionBackground variant="auth" />
+        <PageTransition>
+          <main className="min-h-screen grid place-items-center" role="status">
+            로그인 상태를 확인하고 있어요…
+          </main>
+        </PageTransition>
+      </>
     );
 
   return (
     <AuthContext.Provider value={{ user, setUser }}>
+      {!pathname.startsWith('/app') && <MotionBackground variant="auth" />}
       <Routes>
         <Route
           path="/login"
@@ -54,12 +62,28 @@ export default function App() {
             user ? (
               <Navigate to="/app/home" replace />
             ) : (
-              <Login initialNotice={authError || (expired ? '세션에 다시 로그인해 주세요.' : '')} />
+              <PageTransition key={pathname}>
+                <Login initialNotice={authError || (expired ? '세션에 다시 로그인해 주세요.' : '')} />
+              </PageTransition>
             )
           }
         />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route
+          path="/forgot-password"
+          element={
+            <PageTransition key={pathname}>
+              <ForgotPassword />
+            </PageTransition>
+          }
+        />
+        <Route
+          path="/reset-password"
+          element={
+            <PageTransition key={pathname}>
+              <ResetPassword />
+            </PageTransition>
+          }
+        />
         <Route
           path="/app/*"
           element={user ? <Workspace key={user.id} /> : <Navigate to="/login" replace />}

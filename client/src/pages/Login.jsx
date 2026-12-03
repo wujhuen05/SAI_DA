@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api, json, messageOf } from '../api.js';
 import { useAuth } from '../session.js';
-import { BRAND, Mascot } from '../ui.jsx';
+import { BrandLogo, Mascot } from '../ui.jsx';
 
 export default function LoginPage({ initialNotice = '' }) {
   const { setUser } = useAuth();
@@ -70,7 +70,7 @@ export default function LoginPage({ initialNotice = '' }) {
     <main className="auth-page">
       <section className="auth-brand-panel" aria-label="사이:다 소개">
         <div className="auth-brand-header">
-          <img src={BRAND} className="auth-logo" alt="사이:다" />
+          <BrandLogo className="auth-logo" />
           <span className="auth-brand-version">RETRO WORKSPACE <b>2.0</b></span>
         </div>
 
@@ -96,6 +96,7 @@ export default function LoginPage({ initialNotice = '' }) {
               wrapperClassName="auth-mascot-trigger"
               mood={mascotMood}
               motion={mascotMood !== 'default'}
+              idle={mascotMood === 'default'}
               interactive
             />
             <div className={`auth-dialogue${mascotMood === 'difficulty' ? ' is-error' : ''}${mascotMood === 'good' ? ' is-success' : ''}`} role="status" aria-live="polite">

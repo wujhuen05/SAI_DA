@@ -112,11 +112,47 @@ Supabase Storage 연결 없이 실제 PDF/PPTX/DOCX 파일 저장과 다운로�
 
 ## 비밀번호 재설정
 
-새 스키마를 적용하려면 `npm run db:migrate`를 실행합니다. 마이그레이션 013은 재설정 요청 테이블을 추가합니다. 로그인 화면에서 재설정을 요청하고 받은 링크에서 새 비밀번호를 설정하면 해당 계정의 기존 로그인 세션이 종료됩니다. 링크는 발급 후 30분 동안 한 번 사용할 수 있습니다.
+마이그레이션 013은 재설정 요청 테이블을 추가하고 019는 Resend 발송 제한 카운터를 추가합니다. 새 환경에 적용할 때는 테스트 DB에서 먼저 마이그레이션을 확인하세요. 로그인 화면에서 받은 링크는 30분 동안 한 번 사용할 수 있으며, 비밀번호 변경 시 해당 계정의 기존 로그인 세션이 종료됩니다.
 
 ### 발송 설정
 
-기본값은 발송 비활성 상태입니다. 이메일 발송을 사용하려면 이미 보유한 SMTP 발신 계정과 호스팅에서 연결 가능한 SMTP 서버가 필요합니다. 예를 들어 개인 Gmail 계정은 2단계 인증과 앱 비밀번호 사용이 허용된 계정에서 이용할 수 있습니다. 발송량에는 제공자의 제한이 적용됩니다.
+Resend 발송은 기본 비활성화되어 있습니다. `RESEND_TEST_MODE=true`는 `onboarding@resend.dev`와 `RESEND_TEST_EMAIL`이 모두 설정된 경우에만 허용되며, 서버는 요청 주소와 계정 주소를 모두 대조합니다. 다른 수신자는 DB 조회와 Resend API 호출 전에 거부됩니다. Resend의 테스트 도메인은 Resend 계정 이메일로만 보낼 수 있습니다.
+
+- `.env.resend-test`는 `.gitignore`에 포함되며, `DATABASE_URL`에는 로컬 PostgreSQL의 `saida_resend_test`만 설정합니다. 이 파일의 DB 주소는 운영 Neon이나 원격 DB로 설정하지 마세요.
+- `npm run db:migrate:resend-test`는 해당 파일을 읽고 DB 호스트가 localhost이며 이름이 `saida_resend_test`인지 확인한 뒤 마이그레이션을 실행합니다. 001–019를 모두 적용합니다. 다른 호스트·DB 이름·URL query가 있으면 실행을 거부합니다.
+- 테스트 계정은 로컬 앱 회원가입 화면에서 만듭니다. Resend 계정 이메일과 동일한 이메일을 사용하고, 운영 사용자의 계정이나 데이터를 복사하지 마세요.
+- 발송하지 않는 준비 단계에서는 `RESEND_ENABLED=false`로 둡니다. `RESEND_TEST_MODE=true`와 `RESEND_TEST_EMAIL`을 지정해도 `RESEND_ENABLED`가 false이면 이메일은 보내지지 않습니다. 직접 테스트를 시작할 때만 로컬 `.env.resend-test`의 값을 true로 바꾸고 서버를 다시 시작하세요.
+- Resend API 키는 서버 환경변수로만 두고, `VITE_` 접두사를 붙이거나 브라우저 코드에 넣지 마세요. 비밀번호 재설정 API 요청은 한 번에 한 이메일만 만들며 앱 차원에서도 5분 사용자 제한, 하루 100회·월 3,000회 상한을 적용합니다. 실패 요청도 상한에 포함합니다.
+- `APP_ORIGIN`은 로컬 서버 주소입니다. 이메일 링크는 로컬에서 열어야 합니다. 비밀번호 변경 시 테스트 DB 계정의 비밀번호만 바뀌고, 그 계정의 세션만 종료됩니다.
+- Vercel Production의 `RESEND_ENABLED=false`와 기존 Production 환경변수는 이 테스트를 위해 변경하지 마세요. 운영 DB와 Vercel Preview도 이번 로컬 테스트 경로에서는 사용하지 않습니다.
+- 실제 사용자에게 보내려면 Resend 무료 플랜과 결제 설정을 확인하고 직접 소유한 발신 도메인을 인증해야 합니다. `onboarding@resend.dev`는 본인 계정 테스트 전용입니다.
+
+#### 무료 로컬 PostgreSQL 설정 (macOS + Homebrew)
+
+현재 Mac에 PostgreSQL 또는 Docker 기반 테스트 DB가 없다면 PostgreSQL은 무료 로컬 프로그램으로 설치할 수 있습니다. Homebrew의 PostgreSQL 17 formula는 `brew install postgresql@17`로 설치되고 `brew services`로 시작할 수 있습니다. [Homebrew 공식 formula](https://formulae.brew.sh/formula/postgresql%4017)
+
+```sh
+brew install postgresql@17
+export PATH="$(brew --prefix postgresql@17)/bin:$PATH"
+brew services start postgresql@17
+createuser --pwprompt --login saida_test
+createdb --owner=saida_test saida_resend_test
+```
+
+`createuser`가 물으면 로컬 전용 DB 비밀번호를 입력하세요. 그 비밀번호를 포함한 연결 주소는 VS Code에서 `.env.resend-test`에만 넣고 공유·커밋하지 마세요. 테스트 종료 후 로컬 서비스가 필요 없다면 `brew services stop postgresql@17`로 멈출 수 있습니다.
+
+#### 로컬 발송 테스트 순서
+
+1. `.env.resend-test`에 local DB 주소, 테스트 전용 `SESSION_SECRET`, Resend API 키, Resend 계정 이메일을 설정합니다. `RESEND_FROM_EMAIL=onboarding@resend.dev`, `RESEND_TEST_MODE=true`, `RESEND_ENABLED=false`를 유지합니다. `OPENAI_ENABLED=false`, `KAKAO_MESSAGE_ENABLED=false`도 유지합니다.
+2. `npm run db:migrate:resend-test`를 실행합니다. 마이그레이션 이름이 001부터 019까지 출력되는지 확인합니다.
+3. 별도 터미널에서 `DOTENV_CONFIG_PATH=.env.resend-test npm start`를 실행하고 `http://localhost:3000/login`을 엽니다. 회원가입으로 Resend 계정 이메일과 같은 테스트 전용 계정을 생성합니다.
+4. 서버를 중지하고 `.env.resend-test`의 `RESEND_ENABLED=true`로 바꾼 뒤 서버를 다시 시작합니다. 비밀번호 찾기 화면에서 그 이메일을 한 번 요청합니다. 이 시점에만 Resend로 실제 이메일 한 통이 발송됩니다.
+5. 메일의 링크를 같은 컴퓨터에서 열어 새 비밀번호를 입력합니다. 새 비밀번호로 로그인하고, 기존 비밀번호가 거부되는지 확인합니다. 테스트 종료 후 `RESEND_ENABLED=false`로 되돌리고 서버를 멈춥니다.
+- `RESEND_FROM_EMAIL`은 Resend에서 인증된 소유 도메인의 주소여야 합니다. 도메인 인증을 위해 해당 도메인의 DNS에 Resend가 안내하는 SPF/DKIM 레코드를 추가해야 합니다. 현재 보유한 소유 도메인이 없다면 구매 없이 실제 사용자에게 보내는 설정을 완료할 수 없습니다.
+- 마이그레이션 019는 앱 차원의 Resend 요청 상한을 하루 100회, 월 3,000회로 제한합니다. 실패 요청도 보수적으로 카운터에 포함합니다. Resend 측 실제 계정 사용량·요금제와 차이가 있을 수 있으므로 이 앱의 제한만으로 비용 0원을 보장하지 않습니다.
+- Vercel Express 요청이 서버에서 Resend API를 직접 호출하며 무한 재시도하지 않습니다. DB에 저장되는 것은 기존 재설정 토큰 해시뿐입니다. 이메일 링크의 토큰은 URL fragment에 넣어 일반 HTTP 요청이나 서버 접근 로그로 전송되지 않습니다.
+
+기존 SMTP 작업자도 명시적으로 SMTP 환경변수를 설정한 경우에만 사용할 수 있습니다. 아래 설정은 Resend와 별도인 기존 호환 경로입니다.
 
 - Express와 발송 작업자에 `PASSWORD_RESET_DELIVERY=smtp`, 서비스의 HTTPS 주소인 `PASSWORD_RESET_APP_URL`, `RESET_SMTP_HOST`, `RESET_SMTP_PORT`(465 또는 587), `RESET_SMTP_USER`, `RESET_SMTP_PASSWORD`, `RESET_SMTP_FROM`을 설정합니다.
 - 상시 실행 가능한 Node 환경에서 `npm run password-reset:worker`를 실행합니다. Express가 요청을 DB에 등록하고 작업자가 SMTP로 보냅니다. Vercel에 Express를 배포한다면 작업자는 별도 상시 실행이 필요합니다.

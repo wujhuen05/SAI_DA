@@ -15,13 +15,16 @@
     "password-reset:worker": "node src/auth/reset-worker.js",
     "reminders:sweep": "node src/reminders/run.js",
     "db:migrate": "node src/db/migrate.js",
-    "test": "node --test"
+    "db:migrate:reminder-test": "node scripts/migrate-reminder-test.js",
+    "db:migrate:resend-test": "node scripts/migrate-resend-test.js",
+    "test": "node --test test/*.test.js"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
+    "@vercel/functions": "^3.12.0",
     "argon2": "^0.45.2",
     "connect-pg-simple": "^10.0.0",
     "csv-parse": "7.0.3",

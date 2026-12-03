@@ -1,11 +1,27 @@
 const { syncRoadmapIfInstalled } = require('../roadmap/service');
-const { deadlineReminderTypes, localDateKey } = require('./policy');
+const { deadlineReminderTypes, taskDeadlineReminderTypes, localDateKey } = require('./policy');
+
+const taskReminderTitles = {
+  deadline_24h: '업무 마감 24시간 전이에요',
+  deadline_3h: '업무 마감 3시간 전이에요',
+  deadline_30m: '업무 마감 30분 전이에요',
+};
 
 function eventDetails(type, row, entity) {
   const isMilestone = entity === 'milestone';
   const id = row.id;
   const dueKey = isMilestone ? row.due_epoch_text : row.due_epoch_rounded;
   const dateKey = localDateKey(row.due_at, row.time_zone);
+
+  if (!isMilestone && taskReminderTitles[type]) {
+    const stageKey = type === 'deadline_24h' ? 'soon' : type.slice('deadline_'.length);
+    return {
+      type: 'deadline_soon',
+      key: `deadline-${stageKey}:${id}:${dueKey}`,
+      legacyKey: null,
+      title: taskReminderTitles[type],
+    };
+  }
 
   if (type === 'deadline_soon') {
     return {
@@ -90,13 +106,7 @@ async function reminderSweep(pool, { now = new Date(), projectId = null } = {}) 
           extract(epoch FROM t.due_at)::bigint::text AS due_epoch_rounded,
           pm.user_id AS recipient_user_id,
           coalesce(pref.reminders_enabled,true) AS reminders_enabled,
-          coalesce(pref.time_zone,'Asia/Seoul') AS time_zone,
-          EXISTS(
-            SELECT 1 FROM project_notifications old
-            WHERE old.project_id=t.project_id AND old.recipient_user_id=pm.user_id
-              AND old.related_task_id=t.id AND old.event_type='deadline_soon'
-              AND old.event_key=('deadline-soon:'||t.id::text||':'||extract(epoch FROM t.due_at)::bigint::text)
-          ) AS legacy_soon_exists
+          coalesce(pref.time_zone,'Asia/Seoul') AS time_zone
         FROM tasks t
         JOIN project_members pm ON pm.project_id=t.project_id AND pm.user_id=t.assignee_id
         LEFT JOIN user_reminder_preferences pref ON pref.user_id=pm.user_id
@@ -132,11 +142,8 @@ async function reminderSweep(pool, { now = new Date(), projectId = null } = {}) 
 
     const notifications = [];
     for (const row of taskResult.rows) {
-      const types = deadlineReminderTypes({ dueAt: row.due_at, now: clock, timeZone: row.time_zone });
-      for (const type of types) {
-        if (type === 'deadline_today' && row.legacy_soon_exists) continue;
-        notifications.push(makeNotification(row, type, 'task'));
-      }
+      const types = taskDeadlineReminderTypes({ dueAt: row.due_at, now: clock });
+      for (const type of types) notifications.push(makeNotification(row, type, 'task'));
     }
     for (const row of milestoneResult.rows) {
       const types = deadlineReminderTypes({ dueAt: row.due_at, now: clock, timeZone: row.time_zone });

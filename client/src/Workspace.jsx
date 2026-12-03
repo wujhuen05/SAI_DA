@@ -3,7 +3,14 @@ import React, { useEffect, useState } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { api, json, messageOf } from './api.js';
 import { ProjectContext, projectRoles, useAuth } from './session.js';
-import { BRAND, ErrorNotice, NoProject, PageLoading } from './ui.jsx';
+import {
+  BrandLogo,
+  ErrorNotice,
+  MotionBackground,
+  NoProject,
+  PageLoading,
+  PageTransition,
+} from './ui.jsx';
 import ProjectToast from './ProjectToast.jsx';
 import Home from './pages/Home.jsx';
 import Roadmap from './pages/Roadmap.jsx';
@@ -141,6 +148,7 @@ export default function Workspace() {
 
   return (
     <ProjectContext.Provider value={{ currentProject }}>
+      <MotionBackground variant="workspace" clouds={pathname === '/app/home' || pathname === '/app/roadmap'} />
       <div className="app-frame">
         {currentProject && (
           <ProjectToast key={currentProject.id} projectId={currentProject.id} userId={user.id} />
@@ -159,7 +167,7 @@ export default function Workspace() {
           aria-label="사이:다 메뉴"
         >
           <Link to="/app/home" className="brand workspace-brand" aria-label="사이:다 홈">
-            <img src={BRAND} alt="사이:다" />
+            <BrandLogo />
           </Link>
           <div className="sidebar-scroll">
             <button
@@ -280,26 +288,31 @@ export default function Workspace() {
               </button>
             </div>
           )}
-          <Routes>
-            {pages.map(([path, label, , Page]) => (
-              <Route
-                key={path}
-                path={path}
-                element={
-                  path === 'settings' ? (
-                    <Page onLinkKakao={linkKakaoAccount} onAccountChanged={() => api('/api/auth/me').then(({ user: nextUser }) => setUser(nextUser))} />
-                  ) : currentProject ? (
-                    <Page key={currentProject.id} />
-                  ) : loading ? (
-                    <PageLoading />
-                  ) : (
-                    <NoProject title={label} onPick={openProjects} />
-                  )
-                }
-              />
-            ))}
-            <Route path="*" element={<Navigate to="/app/home" replace />} />
-          </Routes>
+          <PageTransition key={pathname}>
+            <Routes>
+              {pages.map(([path, label, , Page]) => (
+                <Route
+                  key={path}
+                  path={path}
+                  element={
+                    path === 'settings' ? (
+                      <Page
+                        onLinkKakao={linkKakaoAccount}
+                        onAccountChanged={() => api('/api/auth/me').then(({ user: nextUser }) => setUser(nextUser))}
+                      />
+                    ) : currentProject ? (
+                      <Page key={currentProject.id} />
+                    ) : loading ? (
+                      <PageLoading />
+                    ) : (
+                      <NoProject title={label} onPick={openProjects} />
+                    )
+                  }
+                />
+              ))}
+              <Route path="*" element={<Navigate to="/app/home" replace />} />
+            </Routes>
+          </PageTransition>
         </div>
       </div>
     </ProjectContext.Provider>

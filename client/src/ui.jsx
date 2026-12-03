@@ -1,6 +1,25 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
-export const BRAND = '/assets/brand/KakaoTalk_Photo_2026-11-28-16-39-19%20002.png';
+const brandMarks = {
+  light: { src: '/assets/brand/dark.png', width: 1405, height: 609 },
+  dark: { src: '/assets/brand/light.png', width: 1260, height: 485 },
+};
+
+export function BrandLogo({ background = 'light', className = '', alt = '사이:다', ...props }) {
+  const mark = brandMarks[background === 'dark' ? 'dark' : 'light'];
+  return (
+    <img
+      className={`brand-logo ${className}`.trim()}
+      src={mark.src}
+      width={mark.width}
+      height={mark.height}
+      alt={alt}
+      decoding="async"
+      {...props}
+    />
+  );
+}
+
 const mascotAssets = {
   default: 'mascot-default.png',
   // The shipped filename starts with a space. Encode it in the URL without renaming the original.
@@ -18,10 +37,21 @@ export function Mascot({
   alt = '',
   className = '',
   motion = false,
+  idle = false,
   interactive = false,
   wrapperClassName = '',
 }) {
   const [reaction, setReaction] = useState(0);
+  const reactionTimer = useRef(0);
+  useEffect(
+    () => () => window.clearTimeout(reactionTimer.current),
+    [],
+  );
+  function reactToClick() {
+    setReaction((previous) => previous + 1);
+    window.clearTimeout(reactionTimer.current);
+    reactionTimer.current = window.setTimeout(() => setReaction(0), 430);
+  }
   const image = (
     <img
       key={reaction}
@@ -29,6 +59,7 @@ export function Mascot({
       src={`/assets/mascot/${encodeURIComponent(mascotAssets[mood])}`}
       alt={alt}
       data-mascot-motion={motion ? mood : undefined}
+      data-mascot-idle={idle && !motion && reaction === 0 ? '' : undefined}
       data-mascot-play={reaction > 0 ? '' : undefined}
     />
   );
@@ -38,11 +69,41 @@ export function Mascot({
       className={`mascot-interactive ${wrapperClassName}`.trim()}
       type="button"
       aria-label="마스코트에 인사하기"
-      onClick={() => setReaction((previous) => previous + 1)}
+      onClick={reactToClick}
     >
       {image}
     </button>
   );
+}
+
+export function MotionEnvironment() {
+  useEffect(() => {
+    const syncVisibility = () => {
+      document.documentElement.dataset.motionVisible = String(!document.hidden);
+    };
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      delete document.documentElement.dataset.motionVisible;
+    };
+  }, []);
+  return null;
+}
+
+export function MotionBackground({ variant = 'workspace', clouds = false }) {
+  return (
+    <div className={`motion-background motion-background--${variant}`} aria-hidden="true">
+      <span className="motion-pixel motion-pixel--one" />
+      <span className="motion-pixel motion-pixel--two" />
+      {clouds && <span className="motion-cloud motion-cloud--one" />}
+      {clouds && <span className="motion-cloud motion-cloud--two" />}
+    </div>
+  );
+}
+
+export function PageTransition({ children, className = '' }) {
+  return <div className={`page-transition ${className}`.trim()}>{children}</div>;
 }
 
 export function PanelHeader({ title, description, action, icon, className = '' }) {
@@ -93,11 +154,12 @@ export function RPGDialogue({
   className = '',
   role,
   interactive = false,
+  idle = false,
 }) {
   return (
     <div className={`rpg-dialogue ${className}`} role={role} data-mood={mood}>
       <div className="rpg-portrait">
-        <Mascot mood={mood} motion interactive={interactive} />
+        <Mascot mood={mood} motion={!idle} idle={idle} interactive={interactive} />
       </div>
       <div className="rpg-bubble">
         <div className="rpg-heading">

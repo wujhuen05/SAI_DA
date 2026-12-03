@@ -8,10 +8,16 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const test = require('node:test');
 const { pool } = require('../src/db/pool');
-const { deadlineReminderTypes, localDateKey, validTimeZone } = require('../src/reminders/policy');
-const { reminderSweep } = require('../src/reminders/sweep');
+const {
+  deadlineReminderTypes,
+  taskDeadlineReminderTypes,
+  localDateKey,
+  validTimeZone,
+} = require('../src/reminders/policy');
+const { eventDetails, reminderSweep } = require('../src/reminders/sweep');
 const { hasValidCronAuthorization } = require('../src/routes/reminders');
 const { notify } = require('../src/roadmap/service');
+const { isLocalTestDatabase } = require('../src/reminders/database-safety');
 
 test('Cron sweep authentication requires a long secret and an exact bearer token', () => {
   assert.equal(hasValidCronAuthorization('Bearer abcdefghijklmnop', 'abcdefghijklmnop'), true);
@@ -19,6 +25,14 @@ test('Cron sweep authentication requires a long secret and an exact bearer token
   assert.equal(hasValidCronAuthorization('abcdefghijklmnop', 'abcdefghijklmnop'), false);
   assert.equal(hasValidCronAuthorization('Bearer short', 'short'), false);
   assert.equal(hasValidCronAuthorization(undefined, 'abcdefghijklmnop'), false);
+});
+
+test('reminder DB writes are restricted to a local PostgreSQL test database', () => {
+  assert.equal(isLocalTestDatabase('postgresql://user:pass@localhost:5432/saida_reminder_test'), true);
+  assert.equal(isLocalTestDatabase('postgresql://user:pass@127.0.0.1/saida_resend_test'), true);
+  assert.equal(isLocalTestDatabase('postgresql://user:pass@db.neon.tech/saida_reminder_test'), false);
+  assert.equal(isLocalTestDatabase('postgresql://user:pass@localhost:5432/saida'), false);
+  assert.equal(isLocalTestDatabase('not-a-database-url'), false);
 });
 
 test('reminder sweep stays inactive until migration 018 schema exists', async () => {
@@ -74,13 +88,51 @@ test('completed or submitted tasks do not get deadline reminders, but completion
   assert.deepEqual(deadlineReminderTypes({ dueAt: past, now, timeZone: 'Asia/Seoul', completed: true, submitted: false }), []);
 });
 
+test('task reminders cover 24 hours, 3 hours, and 30 minutes with a scheduler catch-up window', () => {
+  const now = new Date('2026-12-02T00:30:00.000Z');
+  const dueIn = (milliseconds) => new Date(+now + milliseconds);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(24 * 60 * 60 * 1000), now }), ['deadline_24h']);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(23.5 * 60 * 60 * 1000), now }), ['deadline_24h']);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(23 * 60 * 60 * 1000), now }), []);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(3 * 60 * 60 * 1000), now }), ['deadline_3h']);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(2.5 * 60 * 60 * 1000), now }), ['deadline_3h']);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(2 * 60 * 60 * 1000), now }), []);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(30 * 60 * 1000), now }), ['deadline_30m']);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(1), now }), ['deadline_30m']);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(-1), now }), ['overdue']);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(24 * 60 * 60 * 1000), now, completed: true }), []);
+  assert.deepEqual(taskDeadlineReminderTypes({ dueAt: dueIn(24 * 60 * 60 * 1000), now, submitted: true }), []);
+});
+
+test('task reminder stages share the migration 018 event type and have distinct idempotency keys', () => {
+  const row = {
+    id: '22222222-2222-4222-8222-222222222222',
+    due_epoch_rounded: '1796257800',
+    due_at: new Date('2026-12-03T00:30:00.000Z'),
+  };
+  const stages = ['deadline_24h', 'deadline_3h', 'deadline_30m']
+    .map((stage) => eventDetails(stage, row, 'task'));
+  assert.deepEqual(stages.map(({ type }) => type), ['deadline_soon', 'deadline_soon', 'deadline_soon']);
+  assert.deepEqual(stages.map(({ key }) => key), [
+    'deadline-soon:22222222-2222-4222-8222-222222222222:1796257800',
+    'deadline-3h:22222222-2222-4222-8222-222222222222:1796257800',
+    'deadline-30m:22222222-2222-4222-8222-222222222222:1796257800',
+  ]);
+  assert.deepEqual(stages.map(({ title }) => title), [
+    '업무 마감 24시간 전이에요',
+    '업무 마감 3시간 전이에요',
+    '업무 마감 30분 전이에요',
+  ]);
+});
+
 test('reminder sweep commits one idempotent project-scoped insert batch without external providers', async () => {
   const projectId = '11111111-1111-4111-8111-111111111111';
   const now = new Date('2026-12-02T00:30:00.000Z');
   const taskRows = [
-    { id: '22222222-2222-4222-8222-222222222222', project_id: projectId, title: '서울 오늘 업무', due_at: new Date('2026-12-02T08:00:00Z'), due_epoch_rounded: '1796198400', recipient_user_id: '33333333-3333-4333-8333-333333333333', time_zone: 'Asia/Seoul', legacy_soon_exists: false },
-    { id: '44444444-4444-4444-8444-444444444444', project_id: projectId, title: 'LA 내일 업무', due_at: new Date('2026-12-03T00:30:00Z'), due_epoch_rounded: '1796257800', recipient_user_id: '55555555-5555-4555-8555-555555555555', time_zone: 'America/Los_Angeles', legacy_soon_exists: false },
-    { id: '66666666-6666-4666-8666-666666666666', project_id: projectId, title: '미완료 지연 업무', due_at: new Date('2026-12-01T22:00:00Z'), due_epoch_rounded: '1796162400', recipient_user_id: '55555555-5555-4555-8555-555555555555', time_zone: 'America/Los_Angeles', legacy_soon_exists: false },
+    { id: '22222222-2222-4222-8222-222222222222', project_id: projectId, title: '24시간 업무', due_at: new Date('2026-12-03T00:30:00Z'), due_epoch_rounded: '1796257800', recipient_user_id: '55555555-5555-4555-8555-555555555555', time_zone: 'America/Los_Angeles' },
+    { id: '44444444-4444-4444-8444-444444444444', project_id: projectId, title: '3시간 업무', due_at: new Date('2026-12-02T03:30:00Z'), due_epoch_rounded: '1796182200', recipient_user_id: '33333333-3333-4333-8333-333333333333', time_zone: 'Asia/Seoul' },
+    { id: '66666666-6666-4666-8666-666666666666', project_id: projectId, title: '30분 업무', due_at: new Date('2026-12-02T01:00:00Z'), due_epoch_rounded: '1796173200', recipient_user_id: '33333333-3333-4333-8333-333333333333', time_zone: 'Asia/Seoul' },
+    { id: '88888888-8888-4888-8888-888888888888', project_id: projectId, title: '미완료 지연 업무', due_at: new Date('2026-12-01T22:00:00Z'), due_epoch_rounded: '1796162400', recipient_user_id: '55555555-5555-4555-8555-555555555555', time_zone: 'America/Los_Angeles' },
   ];
   const milestoneRows = [
     { id: '77777777-7777-4777-8777-777777777777', project_id: projectId, title: '로드맵 일정', due_at: new Date('2026-12-02T08:00:00Z'), due_epoch_text: '1796198400.000000', recipient_user_id: '33333333-3333-4333-8333-333333333333', time_zone: 'Asia/Seoul', legacy_soon_exists: false },
@@ -96,7 +148,10 @@ test('reminder sweep commits one idempotent project-scoped insert batch without 
         inserts += 1;
         assert.match(sql, /ON CONFLICT\(project_id,recipient_user_id,event_key\) DO NOTHING/);
         if (inserts > 1) return { rows: [] };
-        return { rows: params[2].map((event_type) => ({ event_type, count: 1 })) };
+        return { rows: [...new Set(params[2])].map((event_type) => ({
+          event_type,
+          count: params[2].filter((value) => value === event_type).length,
+        })) };
       }
       return { rows: [] };
     },
@@ -112,10 +167,11 @@ test('reminder sweep commits one idempotent project-scoped insert batch without 
 
   const first = await reminderSweep(fakePool, { now, projectId });
   const second = await reminderSweep(fakePool, { now, projectId });
-  assert.equal(first.created, 4);
+  assert.equal(first.created, 5);
   assert.deepEqual(new Set(Object.keys(first.byType)), new Set([
-    'deadline_today', 'deadline_soon', 'overdue', 'milestone_deadline_today',
+    'deadline_soon', 'overdue', 'milestone_deadline_today',
   ]));
+  assert.equal(first.byType.deadline_soon, 3);
   assert.equal(second.created, 0);
   assert.equal(inserts, 2);
   assert.ok(statements.some(({ sql }) => sql.includes('pg_advisory_xact_lock')));
@@ -128,6 +184,9 @@ test('Neon reminder integration remains opt-in and requires the dedicated remind
   if (process.env.SAIDA_RUN_DB_TESTS !== 'true') return context.skip('Opt in with SAIDA_RUN_DB_TESTS=true and .env.reminder-test.');
   if (process.env.DOTENV_CONFIG_PATH !== '.env.reminder-test') {
     throw new Error('Refusing DB writes: use DOTENV_CONFIG_PATH=.env.reminder-test, never the default .env.');
+  }
+  if (!isLocalTestDatabase(process.env.DATABASE_URL)) {
+    throw new Error('Refusing DB writes: .env.reminder-test must target a local PostgreSQL *_test database.');
   }
   if (!pool) return context.skip('Set DATABASE_URL in .env.reminder-test.');
 
@@ -147,7 +206,7 @@ test('Neon reminder integration remains opt-in and requires the dedicated remind
   let milestoneId;
   const now = new Date('2026-12-02T00:30:00.000Z');
   try {
-    for (const role of ['owner', 'seoul', 'la', 'outsider']) {
+    for (const role of ['owner', 'seoul', 'la', 'muted', 'outsider']) {
       const inserted = await pool.query(`
         INSERT INTO users(email,display_name,password_hash)
         VALUES($1,$2,'test-hash') RETURNING id
@@ -167,12 +226,12 @@ test('Neon reminder integration remains opt-in and requires the dedicated remind
     projectIds.push(outsiderProject.rows[0].id);
     await pool.query(`
       INSERT INTO project_members(project_id,user_id,role) VALUES
-        ($1,$2,'owner'),($1,$3,'member'),($1,$4,'member'),($5,$6,'owner')
-    `, [projectId, users.owner, users.seoul, users.la, outsiderProject.rows[0].id, users.outsider]);
+        ($1,$2,'owner'),($1,$3,'member'),($1,$4,'member'),($1,$5,'member'),($6,$7,'owner')
+    `, [projectId, users.owner, users.seoul, users.la, users.muted, outsiderProject.rows[0].id, users.outsider]);
     await pool.query(`
-      INSERT INTO user_reminder_preferences(user_id,time_zone) VALUES
-        ($1,'Asia/Seoul'),($2,'Asia/Seoul'),($3,'America/Los_Angeles')
-    `, [users.owner, users.seoul, users.la]);
+      INSERT INTO user_reminder_preferences(user_id,time_zone,reminders_enabled) VALUES
+        ($1,'Asia/Seoul',true),($2,'Asia/Seoul',true),($3,'America/Los_Angeles',true),($4,'Asia/Seoul',false)
+    `, [users.owner, users.seoul, users.la, users.muted]);
 
     async function createTask(name, assignee, dueAt, status = 'not_started') {
       const result = await pool.query(`
@@ -183,7 +242,10 @@ test('Neon reminder integration remains opt-in and requires the dedicated remind
       return result.rows[0].id;
     }
     await createTask('24-hour', users.la, '2026-12-03T00:30:00.000Z');
+    await createTask('3-hour', users.seoul, '2026-12-02T03:30:00.000Z');
+    await createTask('30-minute', users.seoul, '2026-12-02T01:00:00.000Z');
     await createTask('due-today', users.seoul, '2026-12-02T08:00:00.000Z');
+    await createTask('muted-24-hour', users.muted, '2026-12-03T00:30:00.000Z');
     await createTask('overdue', users.la, '2026-12-01T22:00:00.000Z', 'in_progress');
     await createTask('completed-overdue', users.la, '2026-12-01T22:00:00.000Z', 'completed');
     const submittedId = await createTask('submitted-overdue', users.la, '2026-12-01T22:00:00.000Z', 'in_progress');
@@ -201,7 +263,7 @@ test('Neon reminder integration remains opt-in and requires the dedicated remind
 
     const first = await reminderSweep(pool, { now, projectId });
     const second = await reminderSweep(pool, { now, projectId });
-    assert.ok(first.created >= 5);
+    assert.ok(first.created >= 6);
     assert.equal(second.created, 0);
     const rows = await pool.query(`
       SELECT recipient_user_id,event_type,related_task_id,related_milestone_id,event_key
@@ -212,7 +274,10 @@ test('Neon reminder integration remains opt-in and requires the dedicated remind
       row.recipient_user_id === user && row.event_type === type
       && (row.related_task_id === relatedId || row.related_milestone_id === relatedId));
     assert.ok(has(users.la, 'deadline_soon', taskIds['24-hour']));
-    assert.ok(has(users.seoul, 'deadline_today', taskIds['due-today']));
+    assert.ok(has(users.seoul, 'deadline_soon', taskIds['3-hour']));
+    assert.ok(has(users.seoul, 'deadline_soon', taskIds['30-minute']));
+    assert.equal(has(users.seoul, 'deadline_soon', taskIds['due-today']), false);
+    assert.equal(has(users.muted, 'deadline_soon', taskIds['muted-24-hour']), false);
     assert.ok(has(users.la, 'overdue', taskIds.overdue));
     assert.equal(has(users.la, 'overdue', taskIds['completed-overdue']), false);
     assert.equal(has(users.la, 'overdue', submittedId), false);

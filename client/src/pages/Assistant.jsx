@@ -100,6 +100,7 @@ export default function AssistantPage() {
                 className="chat-avatar"
                 mood={busy ? 'thinking-confused' : 'saying'}
                 motion={busy || replyCount > 0}
+                idle={!busy && replyCount === 0}
               />
             }
           />

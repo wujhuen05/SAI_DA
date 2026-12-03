@@ -19,6 +19,9 @@ const {
 } = require('../notifications/kakao-credentials');
 const { queueReset, resetPassword } = require('../auth/password-reset');
 const { resetDeliveryConfig } = require('../auth/reset-delivery');
+const { resendEmailConfig } = require('../auth/resend-email');
+const { requestResendPasswordReset } = require('../auth/resend-password-reset');
+const { waitUntil } = require('@vercel/functions');
 const { requirePool } = require('../db/pool');
 const { requireAuthSetup, requireAuth, handleDatabaseError } = require('../middleware/auth');
 
@@ -439,6 +442,26 @@ router.post('/password-reset/request', resetLimiter(5), async (request, response
   if (!validString(email, 254) || !emailPattern.test(email.trim())) {
     return response.status(400).json({ error: 'INVALID_EMAIL', message: '가입 이메일 형식을 확인해 주세요.' });
   }
+  if (process.env.RESEND_ENABLED === 'true') {
+    const config = resendEmailConfig();
+    if (!config) {
+      return response.status(503).json({
+        error: 'RESET_DELIVERY_UNAVAILABLE', message: '비밀번호 재설정 메일 발송이 아직 설정되지 않았습니다.'
+      });
+    }
+    try {
+      // Always return the same public response for unknown accounts, throttles, quota limits, and provider failures.
+      const task = requestResendPasswordReset(email.trim().toLowerCase(), { config }).catch(() => {
+        console.error('Password reset request could not be processed.');
+      });
+      if (process.env.VERCEL) waitUntil(task);
+      else await task;
+      return response.status(202).json({ delivery: 'resend' });
+    } catch (error) {
+      return handleDatabaseError(error, response);
+    }
+  }
+
   const delivery = resetDeliveryConfig();
   if (!delivery) {
     return response.status(503).json({

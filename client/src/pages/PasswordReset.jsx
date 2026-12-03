@@ -2,14 +2,14 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, json, messageOf } from '../api.js';
 import { useAuth } from '../session.js';
-import { BRAND, ErrorNotice, PageHeading } from '../ui.jsx';
+import { BrandLogo, ErrorNotice, PageHeading } from '../ui.jsx';
 
 function ResetLayout({ title, children }) {
   return (
     <main className="auth-form-wrap min-h-screen">
       <section className="card w-full max-w-md">
         <Link to="/login" className="brand">
-          <img src={BRAND} alt="사이:다" />
+          <BrandLogo />
         </Link>
         <PageHeading title={title} />
         {children}

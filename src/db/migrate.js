@@ -2,11 +2,15 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { requirePool } = require('./pool');
 
-async function runMigrations() {
+async function runMigrations({ through } = {}) {
+  if (through !== undefined && (!Number.isInteger(through) || through < 1)) {
+    throw new TypeError('Migration cutoff must be a positive integer.');
+  }
   const pool = requirePool();
   const migrationsDirectory = path.join(__dirname, '../../db/migrations');
   const files = (await fs.readdir(migrationsDirectory))
     .filter((file) => /^\d+_[a-z0-9_-]+\.sql$/i.test(file))
+    .filter((file) => through === undefined || Number(file.match(/^\d+/)?.[0]) <= through)
     .sort();
 
   await pool.query(`
@@ -37,17 +41,43 @@ async function runMigrations() {
   }
 }
 
-if (require.main === module) {
-  runMigrations()
-    .catch((error) => {
-      console.error(error.code === 'DATABASE_URL_REQUIRED'
-        ? 'Set DATABASE_URL in .env before running migrations.'
-        : 'Migration failed. Check DATABASE_URL, Neon access, and migration SQL.');
-      process.exitCode = 1;
-    })
-    .finally(() => {
-      return require('./pool').pool?.end();
-    });
+function migrationCutoffFromArgs(args) {
+  const flagIndex = args.findIndex((arg) => arg === '--through' || arg.startsWith('--through='));
+  if (flagIndex === -1) return undefined;
+  const flag = args[flagIndex];
+  const raw = flag === '--through' ? args[flagIndex + 1] : flag.slice('--through='.length);
+  if (!/^\d{1,3}$/.test(raw || '')) {
+    throw new TypeError('Use --through with a migration number, such as --through=18.');
+  }
+  const through = Number(raw);
+  if (!Number.isInteger(through) || through < 1) {
+    throw new TypeError('Migration cutoff must be a positive integer.');
+  }
+  return through;
 }
 
-module.exports = { runMigrations };
+if (require.main === module) {
+  let through;
+  let validArgs = true;
+  try {
+    through = migrationCutoffFromArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+    validArgs = false;
+  }
+  if (validArgs) {
+    runMigrations({ through })
+      .catch((error) => {
+        console.error(error.code === 'DATABASE_URL_REQUIRED'
+          ? 'Set DATABASE_URL in .env before running migrations.'
+          : 'Migration failed. Check DATABASE_URL, Neon access, and migration SQL.');
+        process.exitCode = 1;
+      })
+      .finally(() => {
+        return require('./pool').pool?.end();
+      });
+  }
+}
+
+module.exports = { migrationCutoffFromArgs, runMigrations };
