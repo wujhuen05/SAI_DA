@@ -37,16 +37,36 @@ test('Vercel static SPA output and rewrites cover refreshable React routes', asy
   assert.match(fs.readFileSync(path.join(publicDirectory, 'legacy-index.html'), 'utf8'), /\/js\/letter-mock\.js/);
   assert.equal(fs.existsSync(path.join(publicDirectory, 'index.html')), false);
   assert.equal(fs.existsSync(path.join(publicDirectory, 'login.html')), false);
-  const clientBundle = fs.readdirSync(path.join(publicDirectory, 'app-assets'))
-    .find((file) => file.endsWith('.js'));
+  const html = fs.readFileSync(path.join(publicDirectory, 'app.html'), 'utf8');
+  const assetReferences = [...html.matchAll(/(?:src|href)="(\/app-assets\/[^"]+)"/g)].map(([, url]) => url);
+  const clientBundle = assetReferences.find((url) => url.endsWith('.js'));
+  const stylesheet = assetReferences.find((url) => url.endsWith('.css'));
   assert.ok(clientBundle);
-  const staticAsset = await request(app).get(`/app-assets/${clientBundle}`);
+  assert.ok(stylesheet);
+  for (const url of assetReferences) {
+    const deployed = fs.readFileSync(path.join(publicDirectory, url));
+    assert.deepEqual(deployed, fs.readFileSync(path.join(projectRoot, 'dist', url)));
+  }
+  const staticAsset = await request(app).get(clientBundle);
   assert.equal(staticAsset.status, 200);
   assert.match(staticAsset.headers['content-type'], /javascript/);
-  for (const route of ['/', '/login', '/forgot-password', '/reset-password', '/app', '/app/home']) {
+  assert.match(staticAsset.headers['cache-control'], /immutable/);
+  const staticStylesheet = await request(app).get(stylesheet);
+  assert.equal(staticStylesheet.status, 200);
+  assert.match(staticStylesheet.headers['content-type'], /text\/css/);
+  assert.match(staticStylesheet.headers['cache-control'], /immutable/);
+  for (const extension of ['js', 'css']) {
+    const missingAsset = await request(app).get(`/app-assets/__missing__.${extension}`);
+    assert.equal(missingAsset.status, 404);
+    assert.match(missingAsset.headers['content-type'], /text\/plain/);
+    assert.doesNotMatch(missingAsset.headers['content-type'], /text\/html/);
+    assert.match(missingAsset.headers['cache-control'], /no-store/);
+  }
+  for (const route of ['/', '/app.html', '/login', '/forgot-password', '/reset-password', '/app', '/app/home']) {
     const page = await request(app).get(route);
     assert.equal(page.status, 200, `${route} should resolve to the SPA`);
     assert.match(page.text, /app-assets\/index-.*\.js/);
+    assert.match(page.headers['cache-control'], /no-store/);
   }
   for (const route of ['/legacy', '/index.html', '/login.html']) {
     const page = await request(app).get(route);
@@ -55,6 +75,12 @@ test('Vercel static SPA output and rewrites cover refreshable React routes', asy
   assert.equal(vercelConfig.framework, 'express');
   assert.equal(Object.hasOwn(vercelConfig, 'builds'), false);
   assert.equal(Object.hasOwn(vercelConfig, 'routes'), false);
+  for (const route of ['/', '/app.html', '/login', '/forgot-password', '/reset-password', '/app', '/app/:path*']) {
+    const headerRule = vercelConfig.headers.find(({ source }) => source === route);
+    assert.ok(headerRule, `${route} should prevent stale app-shell caching`);
+    assert.match(headerRule.headers.find(({ key }) => key.toLowerCase() === 'cache-control')?.value || '', /no-store/);
+  }
+  assert.equal(vercelConfig.headers.some(({ source }) => source.startsWith('/app-assets')), false);
   for (const route of ['/', '/login', '/forgot-password', '/reset-password', '/app', '/app/:path*']) {
     assert.ok(vercelConfig.rewrites.some(({ source, destination }) => source === route && destination === '/app.html'));
   }

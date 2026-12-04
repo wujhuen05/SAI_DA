@@ -7,6 +7,15 @@
       "includeFiles": "public/**"
     }
   },
+  "headers": [
+    { "source": "/", "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0, must-revalidate" }] },
+    { "source": "/app.html", "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0, must-revalidate" }] },
+    { "source": "/login", "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0, must-revalidate" }] },
+    { "source": "/forgot-password", "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0, must-revalidate" }] },
+    { "source": "/reset-password", "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0, must-revalidate" }] },
+    { "source": "/app", "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0, must-revalidate" }] },
+    { "source": "/app/:path*", "headers": [{ "key": "Cache-Control", "value": "no-store, max-age=0, must-revalidate" }] }
+  ],
   "rewrites": [
     { "source": "/", "destination": "/app.html" },
     { "source": "/login", "destination": "/app.html" },

@@ -9,6 +9,7 @@ const proxy = { '/api': apiTarget, '^/assets/(brand|mascot)/': apiTarget };
 
 export default defineConfig({
   root: path.join(root, 'client'),
+  base: '/',
   plugins: [tailwindcss()],
   server: {
     port: 5173,

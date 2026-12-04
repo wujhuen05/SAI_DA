@@ -177,11 +177,18 @@ const sendLegacyApp = (request, response) => {
 const sendClientApp = (request, response, next) => {
   const entry = fs.existsSync(clientEntry) ? clientEntry : path.join(publicDirectory, 'app.html');
   if (!fs.existsSync(entry)) return next();
-  return response.sendFile(entry, { maxAge: 0 });
+  response.set('Cache-Control', 'no-store, max-age=0, must-revalidate');
+  return response.sendFile(entry, { cacheControl: false });
 };
 
 app.get(['/legacy', '/index.html'], sendLegacyApp);
-app.get(['/', '/login', '/forgot-password', '/reset-password', '/app', '/app/*'], sendClientApp);
+app.get(['/', '/app.html', '/login', '/forgot-password', '/reset-password', '/app', '/app/*'], sendClientApp);
+const appAssetOptions = { index: false, maxAge: '1y', immutable: true };
+app.use('/app-assets', express.static(path.join(clientBuildDirectory, 'app-assets'), appAssetOptions));
+app.use('/app-assets', express.static(path.join(publicDirectory, 'app-assets'), appAssetOptions));
+app.use('/app-assets', (_request, response) => {
+  response.set('Cache-Control', 'no-store').status(404).type('text/plain').send('Not Found');
+});
 app.use(express.static(clientBuildDirectory, { index: false }));
 app.use(express.static(publicDirectory, { extensions: ['html'] }));
 app.get(/.*/, sendLegacyApp);
