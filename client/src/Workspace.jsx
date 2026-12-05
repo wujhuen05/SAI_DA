@@ -1,6 +1,6 @@
-import { Bell, Bot, ClipboardCheck, FileSearch, House, Mail, Route as RoadmapIcon } from 'lucide-react';
+import { Bell, Bot, ClipboardCheck, FileSearch, Folder, House, Mail, Route as RoadmapIcon, Settings } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
-import { Link, Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { api, json, messageOf } from './api.js';
 import { ProjectContext, projectRoles, useAuth } from './session.js';
 import {
@@ -13,6 +13,10 @@ import {
 } from './ui.jsx';
 import ProjectToast from './ProjectToast.jsx';
 import Home from './pages/Home.jsx';
+import Guide, { PageTip, readGuideState, saveGuideState } from './pages/Guide.jsx';
+import PersonalSettings from './pages/PersonalSettings.jsx';
+import ProjectSettings from './pages/ProjectSettings.jsx';
+import Notifications from './pages/Notifications.jsx';
 import Roadmap from './pages/Roadmap.jsx';
 import Tasks from './pages/Tasks.jsx';
 import Records from './pages/Records.jsx';
@@ -27,12 +31,16 @@ const pages = [
   ['records', '기록 분석', FileSearch, Records],
   ['assistant', '내 AI 도우미', Bot, Assistant],
   ['letters', '마음의 편지', Mail, Letters],
+  ['notifications', '알림함', Bell, Notifications],
+  ['project', '프로젝트 상세', Folder, ProjectSettings],
+  ['personal', '개인 설정', Settings, PersonalSettings],
   ['settings', '카카오 알림', Bell, KakaoNotificationSettings],
 ];
 
 export default function Workspace() {
   const { user, setUser } = useAuth();
   const { pathname, search } = useLocation();
+  const navigate = useNavigate();
   const accountNotice = getKakaoNotice(new URLSearchParams(search));
   const storageKey = `saida.project.${user.id}`;
   const [projectId, setProjectId] = useState(() => {
@@ -46,13 +54,16 @@ export default function Workspace() {
   const [loading, setLoading] = useState(true);
   const [projectError, setProjectError] = useState('');
   const [menu, setMenu] = useState('');
+  const [projectMode, setProjectMode] = useState('');
+  const [guideStep, setGuideStep] = useState(0);
+  const [guideDismissed, setGuideDismissed] = useState(() => readGuideState(user.id, 'welcome'));
   const [mobileOpen, setMobileOpen] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState('');
   const [accountError, setAccountError] = useState('');
   const [accountBusy, setAccountBusy] = useState(false);
-  const currentProject = projects.find((project) => project.id === projectId);
-  const routeTitle = pages.find(([path]) => pathname === `/app/${path}`)?.[1];
+  const currentProject = projects.find((project) => project.id === projectId) ?? projects[0];
+  const routeTitle = pathname === '/app/guide' ? '이용 가이드' : pages.find(([path]) => pathname === `/app/${path}`)?.[1];
 
   function selectProject(id) {
     setProjectId(id);
@@ -112,6 +123,7 @@ export default function Workspace() {
           ],
     );
     selectProject(project.id);
+    if (guideStep === 0 && (pathname === '/app/guide' || (user.newAccount && !guideDismissed))) setGuideStep(1);
     setMenu('');
     await refreshProjects();
   }
@@ -141,16 +153,25 @@ export default function Workspace() {
     }
   }
 
-  function openProjects() {
+  function openProjects(mode = '') {
+    setProjectMode(typeof mode === 'string' ? mode : '');
     setMobileOpen(true);
     setMenu('projects');
   }
+
+  function finishGuide() {
+    saveGuideState(user.id, 'welcome');
+    setGuideDismissed(true);
+    if (pathname === '/app/guide') navigate('/app/home');
+  }
+
+  const guideProps = { step: guideStep, setStep: setGuideStep, finish: finishGuide, project: currentProject, openProjects };
 
   return (
     <ProjectContext.Provider value={{ currentProject }}>
       <MotionBackground variant="workspace" clouds={pathname === '/app/home' || pathname === '/app/roadmap'} />
       <div className="app-frame">
-        {currentProject && (
+        {currentProject && !['/app/home', '/app/notifications'].includes(pathname) && (
           <ProjectToast key={currentProject.id} projectId={currentProject.id} userId={user.id} />
         )}
         {mobileOpen && (
@@ -174,7 +195,7 @@ export default function Workspace() {
               className="workspace-trigger"
               aria-expanded={menu === 'projects'}
               aria-controls="project-options"
-              onClick={() => setMenu(menu === 'projects' ? '' : 'projects')}
+              onClick={() => { setProjectMode(''); setMenu(menu === 'projects' ? '' : 'projects'); }}
             >
               <span className="project-mark" aria-hidden="true">
                 {currentProject?.name.slice(0, 1) || '＋'}
@@ -189,6 +210,8 @@ export default function Workspace() {
             </button>
             {menu === 'projects' && (
               <ProjectSwitcher
+                key={projectMode}
+                initialMode={projectMode}
                 projects={projects}
                 currentProject={currentProject}
                 save={saveProject}
@@ -221,6 +244,7 @@ export default function Workspace() {
             </nav>
           </div>
           <div className="sidebar-bottom">
+            <Link className="sidebar-guide" to="/app/guide" onClick={() => { setGuideStep(0); setMobileOpen(false); setMenu(''); }}>이용 가이드</Link>
             {menu === 'profile' && (
               <div id="profile-actions" className="profile-actions">
               {user.kakaoLinked ? (
@@ -289,8 +313,15 @@ export default function Workspace() {
             </div>
           )}
           <PageTransition key={pathname}>
+            {(currentProject || pathname === '/app/settings' || pathname === '/app/personal') && (
+              <PageTip key={pathname} userId={user.id} page={pathname.split('/').at(-1)} />
+            )}
             <Routes>
-              {pages.map(([path, label, , Page]) => (
+              <Route path="home" element={loading && !currentProject ? <PageLoading /> :
+                <Home key={currentProject?.id ?? 'empty'} openProjects={openProjects} projectsAvailable={projects.length > 0}
+                  guide={!projectError && user.newAccount && !guideDismissed ? <Guide {...guideProps} /> : null} />} />
+              <Route path="guide" element={<Guide {...guideProps} standalone />} />
+              {pages.filter(([path]) => path !== 'home').map(([path, label, , Page]) => (
                 <Route
                   key={path}
                   path={path}
@@ -300,7 +331,7 @@ export default function Workspace() {
                         onLinkKakao={linkKakaoAccount}
                         onAccountChanged={() => api('/api/auth/me').then(({ user: nextUser }) => setUser(nextUser))}
                       />
-                    ) : currentProject ? (
+                    ) : path === 'personal' ? <Page /> : currentProject ? (
                       <Page key={currentProject.id} />
                     ) : loading ? (
                       <PageLoading />
@@ -341,8 +372,8 @@ function getKakaoNotice(params) {
   return message ? { message, error: true } : null;
 }
 
-function ProjectSwitcher({ projects, currentProject, choose, save }) {
-  const [mode, setMode] = useState('');
+function ProjectSwitcher({ projects, currentProject, choose, save, initialMode }) {
+  const [mode, setMode] = useState(initialMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 

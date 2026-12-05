@@ -40,6 +40,28 @@ router.get('/:projectId/dashboard', projectIdParam, async (req, res) => {
     const milestoneNotificationColumn = reminderStatus.available
       ? 'related_milestone_id'
       : 'NULL::uuid AS related_milestone_id';
+    if (req.query.view === 'home') {
+      const [focus, recent] = await Promise.all([
+        pool.query(`WITH my_work AS (
+          SELECT t.id,t.title,t.status,t.due_at FROM tasks t
+          WHERE t.project_id=$1 AND t.assignee_id=$2
+        ) SELECT
+          (SELECT count(*)::int FROM tasks WHERE project_id=$1) AS project_total,
+          count(*) FILTER (WHERE status<>'completed')::int AS open_tasks,
+          count(*) FILTER (WHERE status='in_progress')::int AS in_progress,
+          count(*) FILTER (WHERE status<>'completed' AND due_at>now() AND due_at<=now()+interval '24 hours')::int AS deadline_soon,
+          coalesce((SELECT json_agg(focus) FROM (
+            SELECT * FROM my_work WHERE status<>'completed' ORDER BY due_at NULLS LAST,id LIMIT 5
+          ) focus),'[]'::json) AS tasks
+        FROM my_work`, [projectId, userId]),
+        pool.query(`SELECT * FROM (
+          SELECT id,event_type,title,body,related_task_id,${milestoneNotificationColumn},created_at,read_at
+          FROM project_notifications WHERE project_id=$1 AND recipient_user_id=$2
+          ORDER BY created_at DESC,id DESC LIMIT 15
+        ) recent ORDER BY (read_at IS NULL) DESC,created_at DESC,id DESC LIMIT 3`, [projectId,userId]),
+      ]);
+      return res.json({ ...focus.rows[0], notifications: recent.rows });
+    }
     const [summaryResult, taskResult, myTaskResult, recordResult, decisionResult, teamResult, speakerResult, clockResult, notificationResult, unreadResult] = await Promise.all([
       pool.query(`${submissionsCte}, clock AS (SELECT now() AS server_now)
         SELECT count(*)::int AS total,
@@ -174,12 +196,21 @@ router.get('/:projectId/notifications', projectIdParam, async (req, res) => {
     const milestoneNotificationColumn = reminderStatus.available
       ? 'related_milestone_id'
       : 'NULL::uuid AS related_milestone_id';
+    const requestedPage = req.query.page;
+    const page = requestedPage === undefined ? null : Number(requestedPage);
+    if (requestedPage !== undefined && (typeof requestedPage !== 'string' || !/^\d+$/.test(requestedPage)
+      || !Number.isSafeInteger(page) || page > Math.floor(Number.MAX_SAFE_INTEGER / 50))) {
+      return res.status(400).json({ error: 'INVALID_PAGE' });
+    }
+    const limit = page === null ? 100 : 51;
+    const offset = page === null ? 0 : page * 50;
     const [result,unread] = await Promise.all([
       pool.query(`SELECT id,event_type,title,body,related_task_id,${milestoneNotificationColumn},created_at,read_at
-        FROM project_notifications WHERE project_id=$1 AND recipient_user_id=$2 ORDER BY created_at DESC LIMIT 100`, [req.params.projectId,req.session.userId]),
+        FROM project_notifications WHERE project_id=$1 AND recipient_user_id=$2 ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4`, [req.params.projectId,req.session.userId,limit,offset]),
       pool.query('SELECT count(*)::int AS count FROM project_notifications WHERE project_id=$1 AND recipient_user_id=$2 AND read_at IS NULL',[req.params.projectId,req.session.userId])
     ]);
-    res.json({ notifications: result.rows, unreadCount: unread.rows[0].count });
+    res.json({ notifications: page === null ? result.rows : result.rows.slice(0, 50),
+      unreadCount: unread.rows[0].count, ...(page === null ? {} : { hasMore: result.rows.length > 50 }) });
   } catch (error) { handleDatabaseError(error, res); }
 });
 

@@ -153,14 +153,15 @@ test('roadmap scopes schedules and links, separates submission from completion, 
     const changedNotifications = async () =>
       (await member.get(`/api/projects/${projectId}/notifications`)).body.notifications;
     const notifications = await changedNotifications();
-    assert.equal(notifications.filter((item) => item.event_type === 'milestone_overdue').length, 1);
+    const overdueCount = health.body.features.reminders ? 1 : 0;
+    assert.equal(notifications.filter((item) => item.event_type === 'milestone_overdue').length, overdueCount);
     assert.equal(
       notifications.filter((item) => item.event_type === 'milestone_schedule_changed').length,
       1,
     );
     assert.equal(
       (await changedNotifications()).filter((item) => item.event_type === 'milestone_overdue').length,
-      1,
+      overdueCount,
     );
 
     assert.equal(
@@ -213,10 +214,9 @@ test('roadmap scopes schedules and links, separates submission from completion, 
       .send({ title: '최종 발표', dueAt: later, completionMode: 'automatic' });
     assert.equal(presentation.status, 201);
     const roadmap = (await member.get(base)).body;
-    assert.equal(
-      roadmap.milestones.find((entry) => entry.id === auto.body.id).effectiveStatus,
-      'completed',
-    );
+    const automatic = roadmap.milestones.find((entry) => entry.id === auto.body.id);
+    assert.equal(automatic.completionReady, true);
+    assert.equal(automatic.effectiveStatus, health.body.features.reminders ? 'completed' : 'in_progress');
     const meeting = roadmap.milestones.find((entry) => entry.id === presentation.body.id);
     assert.equal(meeting.effectiveStatus, 'planned');
     assert.equal(

@@ -2,6 +2,7 @@ import { Bell, BellOff, ShieldCheck } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { api, json, messageOf } from '../api.js';
+import { useAuth } from '../session.js';
 import { ErrorNotice, PageHeading } from '../ui.jsx';
 
 const initialSettings = {
@@ -26,6 +27,16 @@ const messageErrors = {
   unavailable: '카카오 동의 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.',
 };
 
+const nicknameErrors = {
+  invalid_state: '닉네임 적용 요청이 만료되었습니다. 다시 시도해 주세요.',
+  cancelled: '카카오 닉네임 적용을 취소했습니다.',
+  login_required: '사이:다에 다시 로그인한 뒤 닉네임 적용을 시작해 주세요.',
+  account_mismatch: '사이:다에 연결된 카카오 계정으로 다시 시도해 주세요.',
+  nickname_missing: '카카오에서 닉네임을 받지 못했습니다. 닉네임 동의 여부를 확인해 주세요.',
+  profile_changed: '요청 중에 표시 이름이나 카카오 연결이 바뀌어 현재 이름을 유지했습니다.',
+  unavailable: '카카오 닉네임을 가져오지 못했습니다. 계속 발생하면 관리자에게 닉네임 동의항목 확인을 요청해 주세요.',
+};
+
 const reasonLabels = {
   account_not_linked: '카카오 계정 연결이 필요합니다.',
   message_consent_required: '카카오 메시지 전송 동의가 필요합니다.',
@@ -38,6 +49,7 @@ const reasonLabels = {
 
 export default function KakaoNotificationSettings({ onLinkKakao, onAccountChanged }) {
   const { search } = useLocation();
+  const { user } = useAuth();
   const [data, setData] = useState(null);
   const [settings, setSettings] = useState(initialSettings);
   const [loading, setLoading] = useState(true);
@@ -70,6 +82,9 @@ export default function KakaoNotificationSettings({ onLinkKakao, onAccountChange
     if (params.get('kakaoMessage') === 'connected') setNotice('카카오 메시지 동의를 확인하고 토큰을 안전하게 저장했습니다. 실제 메시지는 발송되지 않습니다.');
     const errorCode = params.get('kakaoMessageError');
     if (errorCode) setError(messageErrors[errorCode] || '카카오 메시지 연동을 완료하지 못했습니다.');
+    if (params.get('kakaoNickname') === 'updated') setNotice('카카오 닉네임을 표시 이름으로 적용했습니다.');
+    const nicknameError = params.get('kakaoNicknameError');
+    if (nicknameError) setError(nicknameErrors[nicknameError] || nicknameErrors.unavailable);
   }, [search]);
 
   async function saveSettings(event) {
@@ -94,6 +109,19 @@ export default function KakaoNotificationSettings({ onLinkKakao, onAccountChange
     setError('');
     try {
       const { authorizationUrl } = await api('/api/auth/kakao/message-consent', { method: 'POST' });
+      window.location.assign(authorizationUrl);
+    } catch (cause) {
+      setError(messageOf(cause));
+      setBusy('');
+    }
+  }
+
+  async function importNickname() {
+    setBusy('nickname');
+    setError('');
+    setNotice('');
+    try {
+      const { authorizationUrl } = await api('/api/auth/kakao/nickname', { method: 'POST' });
       window.location.assign(authorizationUrl);
     } catch (cause) {
       setError(messageOf(cause));
@@ -151,6 +179,15 @@ export default function KakaoNotificationSettings({ onLinkKakao, onAccountChange
       <p className="page-subtitle">원하는 업무 소식만 선택할 수 있어요. 설정은 저장되지만 이 단계에서는 실제 카카오톡이 발송되지 않습니다.</p>
       <ErrorNotice>{error}</ErrorNotice>
       {notice && <p className="notice" role="status">{notice}</p>}
+      {user?.kakaoLinked && user.displayName === '카카오 사용자' && (
+        <section className="card panel" aria-labelledby="kakao-nickname-title">
+          <h2 className="card-title" id="kakao-nickname-title">표시 이름</h2>
+          <p className="card-description">연결된 카카오 계정의 닉네임으로 기본 표시 이름을 한 번 변경할 수 있습니다.</p>
+          <button className="button secondary mt-3" type="button" disabled={busy !== ''} onClick={importNickname}>
+            {busy === 'nickname' ? '카카오로 이동 중…' : '카카오 닉네임 적용'}
+          </button>
+        </section>
+      )}
       {loading && !data && <p role="status">알림 설정을 불러오는 중…</p>}
       {data && (
         <div className="kakao-settings-stack">

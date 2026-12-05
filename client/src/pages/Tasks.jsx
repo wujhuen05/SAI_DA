@@ -14,7 +14,7 @@ import {
 const statuses = { not_started: '시작 전', in_progress: '진행 중', completed: '완료', blocked: '보류' };
 
 export default function Tasks() {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const linkedTask = params.get('task');
   const { currentProject: project } = useProjects();
   const [clock, setClock] = useState(Date.now);
@@ -43,6 +43,13 @@ export default function Tasks() {
     if (linkedTask) setFilter('');
   }, [linkedTask]);
   const isAdmin = ['owner', 'admin'].includes(project.role);
+  useEffect(() => {
+    if (params.get('new') !== '1') return;
+    if (isAdmin) setCreating(true);
+    const next = new URLSearchParams(params);
+    next.delete('new');
+    setParams(next, { replace: true });
+  }, [isAdmin, params, setParams]);
   const endpoint = `/api/work/projects/${project.id}/tasks`;
   const visibleTasks = filter ? tasks.filter((task) => task.status === filter) : tasks;
 
@@ -86,7 +93,7 @@ export default function Tasks() {
           )
         }
       />
-      {creating && (
+      {isAdmin && creating && (
         <TaskForm
           members={members}
           endpoint={endpoint}

@@ -3,6 +3,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const authorizationEndpoint = 'https://kauth.kakao.com/oauth/authorize';
 const tokenEndpoint = 'https://kauth.kakao.com/oauth/token';
 const userInfoEndpoint = 'https://kapi.kakao.com/v2/user/me';
+const KAKAO_DEFAULT_DISPLAY_NAME = '카카오 사용자';
 
 function kakaoConfig() {
   const restApiKey = process.env.KAKAO_REST_API_KEY?.trim() || '';
@@ -141,17 +142,20 @@ async function getKakaoUser(accessToken) {
   const providerUserId = exactId || (typeof body.id === 'string' ? body.id : '');
   if (!/^\d+$/.test(providerUserId)) throw new Error('KAKAO_RESPONSE_INVALID');
 
-  const nickname = body.kakao_account?.profile?.nickname;
   const account = body.kakao_account;
+  const profileNickname = account?.profile?.nickname;
+  const nickname = typeof profileNickname === 'string'
+    && (account?.profile_nickname_needs_agreement ?? account?.profile_needs_agreement) !== true
+    && !/[\x00-\x1f\x7f]/.test(profileNickname.trim())
+    ? Array.from(profileNickname.trim()).slice(0, 80).join('') || null
+    : null;
   const email = account?.is_email_valid && account?.is_email_verified
     && typeof account.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account.email)
     ? account.email.trim().toLowerCase()
     : null;
   return {
     providerUserId,
-    displayName: typeof nickname === 'string' && nickname.trim()
-      ? nickname.trim().slice(0, 80)
-      : '카카오 사용자',
+    nickname,
     email
   };
 }
@@ -164,6 +168,7 @@ function newOAuthCredentials() {
 }
 
 module.exports = {
+  KAKAO_DEFAULT_DISPLAY_NAME,
   kakaoConfig,
   createAuthorizationRequest,
   exchangeAuthorizationTokens,

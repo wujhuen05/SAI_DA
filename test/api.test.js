@@ -16,7 +16,7 @@ test('React routes serve the built SPA while legacy pages remain available', asy
     context.skip('Run npm run build before checking React routes.');
     return;
   }
-  for (const route of ['/', '/app', '/login', '/forgot-password', '/reset-password', '/app/home', '/app/tasks', '/app/roadmap', '/app/records', '/app/assistant', '/app/letters', '/app/settings']) {
+  for (const route of ['/', '/app', '/login', '/forgot-password', '/reset-password', '/app/home', '/app/tasks', '/app/roadmap', '/app/records', '/app/assistant', '/app/letters', '/app/settings', '/app/personal', '/app/project', '/app/notifications', '/app/guide']) {
     const response = await request(app).get(route);
     assert.equal(response.status, 200, `${route} should serve the React app`);
     assert.match(response.text, /app-assets\/index-.*\.js/);
@@ -377,7 +377,13 @@ test('Neon auth, session, project, invite and membership flow', async (context) 
     assert.equal(overdueTask.status,201);
     const refreshedDashboard=await member.get(`/api/projects/${projectId}/dashboard`);
     assert.ok(refreshedDashboard.body.summary.overdue>=1);
-    assert.ok(refreshedDashboard.body.notifications.some(alert=>alert.event_type==='overdue'&&alert.related_task_id===overdueTask.body.task.id));
+    assert.equal(refreshedDashboard.body.notifications.some(alert=>alert.event_type==='overdue'&&alert.related_task_id===overdueTask.body.task.id), health.body.features.reminders);
+    const focus = await member.get(`/api/projects/${projectId}/dashboard?view=home`);
+    assert.equal(focus.status, 200);
+    assert.equal(focus.body.tasks[0].id, overdueTask.body.task.id);
+    assert.ok(focus.body.tasks.length <= 5);
+    assert.ok(focus.body.notifications.length <= 3);
+    assert.equal((await member.get(`/api/projects/${isolatedProjectId}/dashboard?view=home`)).status, 404);
     assert.ok(refreshedDashboard.body.summary.late_submitted>=1);
     const overdueAlertCount=await pool.query(`SELECT count(*)::int AS count FROM project_notifications WHERE project_id=$1 AND recipient_user_id=$2 AND related_task_id=$3 AND event_type='overdue'`,[projectId,memberId,overdueTask.body.task.id]);
     await member.get(`/api/projects/${projectId}/dashboard`);
